@@ -22,9 +22,19 @@ from PySide6.QtCore import (Property, QMetaObject, QObject, Qt, QThread, QTimer,
 from PySide6.QtGui import QGuiApplication
 
 import engine
+import actions
 import lighting
 
 REPO = Path(__file__).resolve().parent.parent
+
+# Sample hardware settings shown in demo mode (no OpenRazer) — the Device panel's shape.
+_DEMO_SETTINGS = {"ok": True, "name": "Razer Naga V3 Pro (Wired)", "dpi": [1800, 1800],
+                  "max_dpi": 50000, "stages": {"active": 2, "list": [800, 1800, 3200, 6400, 12000]},
+                  "poll_rate": 1000, "poll_rates": [125, 500, 1000], "battery": 76,
+                  "charging": False, "scroll_mode": 0,
+                  "scroll_modes": [{"id": 0, "label": "Tactile"}, {"id": 1, "label": "Free spin"},
+                                   {"id": 2, "label": "Precise"}],
+                  "scroll_accel": False, "smart_reel": True}
 
 # Sample lighting shown in demo mode (no OpenRazer) — the panel's expected shape.
 _DEMO_LIGHTING = {"error": None, "devices": [
@@ -116,6 +126,15 @@ class _QueueWorker(threading.Thread):
                 pass   # one bad task must not kill the worker
 
 
+def _moves_pointer(dev) -> bool:
+    """True for an input node that moves the cursor (has REL_X / REL_Y)."""
+    try:
+        rel = dev.capabilities().get(2, [])   # EV_REL
+    except (OSError, AttributeError):
+        return False
+    return 0 in rel or 1 in rel
+
+
 class _CaptureWorker(QThread):
     """Reads physical presses off one grabbed device on a background thread, one
     'armed' hotspot at a time, and persists + reports each capture. Lives only for
@@ -160,6 +179,9 @@ class _CaptureWorker(QThread):
         grabbed = []
         try:
             for d in self._nodes:
+                if _moves_pointer(d):
+                    continue   # never grab the pointer node: the cursor and clicks must keep
+                               # working (to click Stop); real clicks are refused anyway
                 try:
                     d.grab()
                     grabbed.append(d)
@@ -179,8 +201,9 @@ class _CaptureWorker(QThread):
                 # a chord is one-or-more keys the button emits together (e.g. Ctrl+1);
                 # any of them landing on a real pointer button is a hijack
                 hijack = next((h for e in chord
-                               if (h := engine.pointer_hijack_reason(
-                                   hotspot, e.get("type"), e.get("code")))), None)
+                               if (h := engine.scroll_motion_reason(e.get("type"), e.get("code"))
+                                   or engine.pointer_hijack_reason(
+                                       hotspot, e.get("type"), e.get("code")))), None)
                 if hijack:
                     # A real mouse-button press, not this control — recording it would
                     # remap the user's actual click. Re-arm so they can retry; the
@@ -252,6 +275,7 @@ def _default_profiles() -> dict:
                 "NAGA_06": "6", "NAGA_07": "Q", "NAGA_08": "E", "NAGA_09": "R",
                 "NAGA_10": "F", "NAGA_11": "G", "NAGA_12": "T",
             },
+            "naga_v3_pro": {},
         },
         "Work": {
             "tartarus_chroma": {
@@ -262,8 +286,9 @@ def _default_profiles() -> dict:
             "tartarus": {"TAR_01": "Esc", "TAR_07": "C+C", "TAR_08": "C+V",
                          "TAR_09": "C+Z", "TAR_12": "C+S", "TAR_THUMB": "Super"},
             "naga": {"NAGA_L": "LMB", "NAGA_R": "RMB", "NAGA_01": "Copy", "NAGA_02": "Paste"},
+            "naga_v3_pro": {},
         },
-        "Default": {"tartarus_chroma": {}, "tartarus": {}, "naga": {}},
+        "Default": {"tartarus_chroma": {}, "tartarus": {}, "naga": {}, "naga_v3_pro": {}},
     }
 
 
@@ -289,15 +314,32 @@ def _normalize_layouts(layouts: dict) -> dict:
     return clean
 
 
+def _uses_actions(*trees) -> bool:
+    """True if any binding value anywhere in these (nested) dicts is a device action."""
+    stack = list(trees)
+    while stack:
+        t = stack.pop()
+        if isinstance(t, dict):
+            stack.extend(t.values())
+        elif actions.action_for(t):
+            return True
+    return False
+
+
 class Backend(QObject):
     bindingsChanged = Signal()
     profilesChanged = Signal()
     liveChanged = Signal()
+    connectedChanged = Signal()                 # the set of plugged-in devices changed
+    # where USB devices are listed; KEYZER_USB_SYSFS lets the test suite stay
+    # independent of whatever happens to be plugged into the machine running it
+    USB_SYSFS = Path(os.environ.get("KEYZER_USB_SYSFS", "/sys/bus/usb/devices"))
     keyCaptured = Signal(str, str, str)   # in-app calibration: dev, hotspot, label
     calibrationChanged = Signal()         # a calibration session started/ended
     calibrationError = Signal(str)
     lightingDevicesReady = Signal("QVariant")   # async lighting query result {error,devices,sync}
     lightingOpFailed = Signal(str)              # a lighting op failed -> toast
+    deviceSettingsReady = Signal(str, "QVariant")   # dev, async hardware-settings snapshot
     applyFinished = Signal("QVariant", str)     # async apply done: (ui report, tag)
 
     def __init__(self, parent: QObject | None = None) -> None:
@@ -419,8 +461,61 @@ class Backend(QObject):
         return self._demo
 
     @Slot(result="QVariant")
+    def actionCatalog(self) -> list[dict]:
+        """Device actions bindable like keys: [{id, label, help}]."""
+        return actions.catalog()
+
+    @Slot(result="QVariant")
     def deviceIds(self) -> list[str]:
         return list(self._layouts.keys())
+
+    # ----- which devices are actually plugged in (cable or wireless receiver) -----
+    def _usb_present(self) -> set:
+        """(vendor, product) of every USB device the kernel lists — read from sysfs,
+        so it needs no /dev/input access and is cheap enough to poll."""
+        present = set()
+        try:
+            entries = list(self.USB_SYSFS.iterdir())
+        except OSError:
+            return present
+        for d in entries:
+            try:
+                present.add((int((d / "idVendor").read_text().strip(), 16),
+                             int((d / "idProduct").read_text().strip(), 16)))
+            except (OSError, ValueError):
+                continue
+        return present
+
+    def _scan_connected(self) -> list[str]:
+        if self._demo:
+            return list(self._layouts.keys())   # demo: every device "present"
+        present = self._usb_present()
+        ids = []
+        for dev, lay in self._layouts.items():
+            for usb in [lay.get("usb", "")] + list(lay.get("usb_alt") or []):
+                try:
+                    vid, pid = (int(x, 16) for x in str(usb).split(":"))
+                except ValueError:
+                    continue
+                if (vid, pid) in present:
+                    ids.append(dev)
+                    break
+        return ids
+
+    @Property("QVariant", notify=connectedChanged)
+    def connectedIds(self) -> list[str]:
+        """Layout ids of the devices plugged in right now, in layouts.json order."""
+        if getattr(self, "_connected", None) is None:
+            self._connected = self._scan_connected()
+        return list(self._connected)
+
+    @Slot()
+    def refreshConnected(self) -> None:
+        """Re-scan USB; emit connectedChanged only when the set actually changed."""
+        ids = self._scan_connected()
+        if ids != getattr(self, "_connected", None):
+            self._connected = ids
+            self.connectedChanged.emit()
 
     @Slot(str, result=str)
     def imageUrl(self, rel: str) -> str:
@@ -670,6 +765,7 @@ class Backend(QObject):
             # the user's live remapping.
             if engine.available():
                 engine.stop_all()
+            self._live_before_cal = dict(self._live)   # put back by endCalibration
             self._live = {}        # remapping is now stopped — keep the LIVE pill honest
             self.liveChanged.emit()
             worker.start()
@@ -716,6 +812,13 @@ class Backend(QObject):
             worker.wait(3000)   # the read loop polls _stop every 0.2s, so this returns fast
             self._cal_worker = None
         self.calibrationChanged.emit()
+        # calibration had to stop remapping; turn back on what was live before (with the
+        # freshly captured codes), so e.g. game bindings don't silently stay off
+        restore = getattr(self, "_live_before_cal", None) or {}
+        self._live_before_cal = None
+        for prof in sorted(set(restore.values())):
+            if prof in self._profiles:
+                self.applyToHardware(prof, "", "calibration-restore")
         return {"ok": True}
 
     @Slot()
@@ -841,12 +944,24 @@ class Backend(QObject):
                                       thumb_modes=payload.get("thumb_modes"))
         if "_error" in report:
             return {"ok": False, "message": report["_error"], "devices": []}
+        # device actions (DPI Stage Up, Scroll Mode, ...) need the listener service
+        svc_err = None
+        applied = {d for d, r in report.items() if r.get("ok") and r.get("count", 0) > 0}
+        shift = payload.get("shift") or {}
+        # ... and so do devices with a wireless receiver (cable <-> receiver hot-plug)
+        if _uses_actions({d: binds.get(d) for d in applied},
+                         {d: shift.get(d) for d in applied if isinstance(shift, dict)}) \
+                or any(self._layouts.get(d, {}).get("usb_alt") for d in applied):
+            svc_err = actions.ensure_service()
         devices = [{"dev": d, "name": self._layouts.get(d, {}).get("name", d),
                     "ok": r.get("ok", False), "count": r.get("count", 0),
                     "warnings": r.get("warnings", []), "error": r.get("error")}
                    for d, r in report.items()]
         if not devices:
             return {"ok": False, "message": "Nothing to apply for this profile.", "devices": []}
+        if svc_err:
+            for d in devices:
+                d["warnings"] = d["warnings"] + [f"device actions won't work: {svc_err}"]
         total = sum(d["count"] for d in devices)
         all_ok = all(d["ok"] for d in devices)
         msg = f"{total} bindings live." if all_ok else "Applied with issues — see below."
@@ -1035,6 +1150,14 @@ class Backend(QObject):
         if kind == "query":
             self._deliver_light("devices", self._lighting_snapshot())
             return
+        if kind in ("settings", "setting"):
+            if kind == "setting":
+                r = lighting.set_setting(arg["dev"], arg["key"], arg["value"])
+                if not (isinstance(r, dict) and r.get("ok")):
+                    self._deliver_light("error", {"error": (r or {}).get("error") or "setting failed"})
+            snap = lighting.settings(arg["dev"])
+            self._deliver_light("settings", {"dev": arg["dev"], "data": snap})
+            return
         if kind == "effect":
             r = lighting.set_effect(arg["dev"], arg["effect"], (arg["r"], arg["g"], arg["b"]),
                                     zone=arg["zone"], direction=arg["direction"], react_ms=arg["react_ms"])
@@ -1057,6 +1180,8 @@ class Backend(QObject):
         """Runs on the GUI thread: turn a worker result into a Qt signal QML reacts to."""
         if kind == "devices":
             self.lightingDevicesReady.emit(payload)
+        elif kind == "settings":
+            self.deviceSettingsReady.emit(payload.get("dev", ""), payload.get("data") or {})
         elif kind == "error":
             self.lightingOpFailed.emit((payload or {}).get("error", "lighting failed"))
 
@@ -1095,6 +1220,29 @@ class Backend(QObject):
             return
         self._light_worker.submit(("sync", {"enabled": enabled}))
 
+    # ----- device settings (DPI, polling, scroll wheel, battery) — same worker -----
+    @Slot(str)
+    def requestDeviceSettings(self, dev: str) -> None:
+        """Ask the worker for ``dev``'s hardware settings; the snapshot arrives on
+        deviceSettingsReady(dev, {...}). Never blocks the UI."""
+        if self._demo:
+            self.deviceSettingsReady.emit(dev, dict(_DEMO_SETTINGS))
+            return
+        if self._light_worker is None:
+            self.deviceSettingsReady.emit(dev, {"ok": False, "error": "OpenRazer isn't available"})
+            return
+        self._light_worker.submit(("settings", {"dev": dev}))
+
+    @Slot(str, str, "QVariant")
+    def setDeviceSetting(self, dev: str, key: str, value) -> None:
+        """Change one hardware setting off the GUI thread, then re-read the device so
+        the panel shows what the firmware actually accepted."""
+        if self._demo or self._light_worker is None:
+            return
+        if hasattr(value, "toVariant"):   # a QJSValue from QML -> plain Python
+            value = value.toVariant()
+        self._light_worker.submit(("setting", {"dev": dev, "key": key, "value": value}))
+
     # ----- align / copy-layout -----
     @Slot(str)
     def copyToClipboard(self, text: str) -> None:
@@ -1109,5 +1257,6 @@ class Backend(QObject):
                  "KEYZER_LIGHTING", "KEYZER_ALIGN", "KEYZER_RESULT",
                  "KEYZER_DIALOG", "KEYZER_LIVE", "KEYZER_LIGHTPANEL", "KEYZER_HINT",
                  "KEYZER_LISTEN", "KEYZER_CALIBRATE", "KEYZER_SHIFT", "KEYZER_COMPARE",
-                 "KEYZER_SHOT", "KEYZER_LIGHTFX", "KEYZER_LIGHTZONE", "KEYZER_THUMBMODE")
+                 "KEYZER_SHOT", "KEYZER_LIGHTFX", "KEYZER_LIGHTZONE", "KEYZER_THUMBMODE",
+                 "KEYZER_DEVICEPANEL", "KEYZER_BINDCAT")
         return {n: os.environ.get(n, "") for n in names}

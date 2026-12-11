@@ -110,7 +110,7 @@ class ProfileCrudTests(_IsolatedBackendTest):
         self.assertEqual(self.b.activeProfile, "Coding")
         # New profile is seeded with an empty bind map per device.
         self.assertEqual(
-            set(self.b.bindings["Coding"]), {"tartarus_chroma", "tartarus", "naga"}
+            set(self.b.bindings["Coding"]), {"tartarus_chroma", "tartarus", "naga", "naga_v3_pro"}
         )
 
     def test_create_trims_whitespace(self):
@@ -287,7 +287,7 @@ class CaptureAndGeometryTests(_IsolatedBackendTest):
 
     def test_capture_summary_totals(self):
         summary = self.b.captureSummary()
-        self.assertEqual(set(summary), {"tartarus_chroma", "tartarus", "naga"})
+        self.assertEqual(set(summary), {"tartarus_chroma", "tartarus", "naga", "naga_v3_pro"})
         for dev in ("tartarus_chroma", "tartarus", "naga"):
             self.assertIn("captured", summary[dev])
             self.assertIn("total", summary[dev])
@@ -388,7 +388,7 @@ class ApplyToHardwareTests(_IsolatedBackendTest):
              engine.available) = saved
         self.assertFalse(r["ok"])
         # tartarus_chroma has no bundled capture, so the full apply skips it.
-        self.assertEqual({d["dev"] for d in r["devices"]}, {"tartarus", "naga"})
+        self.assertEqual({d["dev"] for d in r["devices"]}, {"tartarus", "naga", "naga_v3_pro"})
         for d in r["devices"]:
             self.assertFalse(d["ok"])
             self.assertEqual(d["count"], 0)
@@ -537,7 +537,7 @@ class PersistenceTests(_IsolatedBackendTest):
             self.b.applyToHardware("OnlyTar", "")
         finally:
             engine.apply_profile = saved
-        self.assertEqual(captured["keys"], {"tartarus", "naga"})  # naga in scope -> revert
+        self.assertEqual(captured["keys"], {"tartarus", "naga", "naga_v3_pro"})  # naga in scope -> revert
 
     def test_full_apply_skips_never_captured_device(self):
         # A never-captured device can't be live, so a full apply has nothing to
@@ -652,6 +652,16 @@ class DemoModeTests(_IsolatedBackendTest):
         self.assertEqual(self.b.deps, {"inputRemapper": True, "openrazer": True})
         self.assertTrue(self.b.demo)
 
+    def test_device_settings_are_simulated(self):
+        got = []
+        self.b.deviceSettingsReady.connect(lambda dev, snap: got.append((dev, snap)))
+        self.b.requestDeviceSettings("naga_v3_pro")
+        self.assertEqual(got[0][0], "naga_v3_pro")
+        self.assertTrue(got[0][1]["ok"])
+        self.assertIn("dpi", got[0][1])
+        self.b.setDeviceSetting("naga_v3_pro", "dpi", 800)   # demo: a no-op, never raises
+
+
     def test_apply_is_simulated(self):
         # The demo path must never reach the engine — make engine.apply_profile blow
         # up so the test fails if it's called.
@@ -668,7 +678,7 @@ class DemoModeTests(_IsolatedBackendTest):
         self.assertTrue(all(d["ok"] for d in r["devices"]))
         self.assertEqual(
             {d["dev"] for d in r["devices"]},
-            {"tartarus_chroma", "tartarus", "naga"},
+            {"tartarus_chroma", "tartarus", "naga", "naga_v3_pro"},
         )
         self.assertTrue(self.b.liveStatus)        # live set populated
 
@@ -1204,5 +1214,133 @@ class ThumbModeTests(_IsolatedBackendTest):
         self.assertEqual(b2.thumbModeFor("Gaming", "tartarus"), "4way")
 
 
+class DeviceSettingsWorkerTests(_IsolatedBackendTest):
+    """The settings commands run on the lighting worker and come back as signals."""
+
+    def test_setting_then_snapshot_is_delivered(self):
+        b = self.new_backend()
+        calls, delivered = [], []
+        b._deliver_light = lambda kind, payload: delivered.append((kind, payload))
+        saved = (backend.lighting.set_setting, backend.lighting.settings)
+        backend.lighting.set_setting = lambda dev, key, value: calls.append((dev, key, value)) or {"ok": True}
+        backend.lighting.settings = lambda dev: {"ok": True, "dpi": [800, 800]}
+        try:
+            b._run_light_cmd(("setting", {"dev": "naga_v3_pro", "key": "dpi", "value": 800}))
+        finally:
+            backend.lighting.set_setting, backend.lighting.settings = saved
+        self.assertEqual(calls, [("naga_v3_pro", "dpi", 800)])
+        self.assertEqual(delivered, [("settings", {"dev": "naga_v3_pro", "data": {"ok": True, "dpi": [800, 800]}})])
+
+    def test_failed_setting_reports_error_and_still_refreshes(self):
+        b = self.new_backend()
+        delivered = []
+        b._deliver_light = lambda kind, payload: delivered.append(kind)
+        saved = (backend.lighting.set_setting, backend.lighting.settings)
+        backend.lighting.set_setting = lambda *a: {"ok": False, "error": "nope"}
+        backend.lighting.settings = lambda dev: {"ok": True}
+        try:
+            b._run_light_cmd(("setting", {"dev": "x", "key": "dpi", "value": 1}))
+        finally:
+            backend.lighting.set_setting, backend.lighting.settings = saved
+        self.assertEqual(delivered, ["error", "settings"])
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConnectedDevicesTests(_IsolatedBackendTest):
+    """The rail shows only plugged-in devices, read from a (here: fake) sysfs tree."""
+
+    def _sysfs(self, *ids):
+        root = Path(self._tmp_usb.name)
+        for i, (vid, pid) in enumerate(ids):
+            d = root / f"1-{i}"
+            d.mkdir()
+            (d / "idVendor").write_text(f"{vid:04x}\n")
+            (d / "idProduct").write_text(f"{pid:04x}\n")
+        (root / "1-0:1.0").mkdir(exist_ok=True)   # an interface dir with no ids -> skipped
+        return root
+
+    def setUp(self):
+        super().setUp()
+        self._tmp_usb = tempfile.TemporaryDirectory()
+        self._saved_sysfs = backend.Backend.USB_SYSFS
+
+    def tearDown(self):
+        backend.Backend.USB_SYSFS = self._saved_sysfs
+        self._tmp_usb.cleanup()
+        super().tearDown()
+
+    def test_only_plugged_in_devices_are_listed(self):
+        backend.Backend.USB_SYSFS = self._sysfs((0x1532, 0x00E7), (0x046D, 0xC52B))
+        b = self.new_backend()
+        self.assertEqual(b.connectedIds, ["naga_v3_pro"])
+
+    def test_wireless_receiver_alone_counts_as_connected(self):
+        backend.Backend.USB_SYSFS = self._sysfs((0x1532, 0x00E8))   # usb_alt only
+        self.assertEqual(self.new_backend().connectedIds, ["naga_v3_pro"])
+
+    def test_nothing_plugged_in_is_an_empty_list(self):
+        backend.Backend.USB_SYSFS = Path(self._tmp_usb.name) / "missing"
+        self.assertEqual(self.new_backend().connectedIds, [])
+
+    def test_refresh_emits_only_on_change(self):
+        root = self._sysfs()
+        backend.Backend.USB_SYSFS = root
+        b = self.new_backend()
+        self.assertEqual(b.connectedIds, [])
+        fired = []
+        b.connectedChanged.connect(lambda: fired.append(1))
+        b.refreshConnected()
+        self.assertEqual(fired, [])                       # unchanged -> silent
+        d = root / "3-1"; d.mkdir()
+        (d / "idVendor").write_text("1532"); (d / "idProduct").write_text("0244")
+        b.refreshConnected()
+        self.assertEqual(fired, [1])
+        self.assertEqual(b.connectedIds, ["tartarus"])
+
+    def test_demo_lists_everything(self):
+        b = self.new_backend()
+        b._demo = True
+        b._connected = None
+        self.assertEqual(b.connectedIds, b.deviceIds())
+
+
+class CalibrationGrabTests(unittest.TestCase):
+    """Calibrating a mouse must not freeze the cursor: the pointer node is never grabbed."""
+
+    class Node:
+        def __init__(self, rel):
+            self._rel, self.grabbed = rel, False
+
+        def capabilities(self):
+            return {2: self._rel} if self._rel else {1: [30]}
+
+        def grab(self):
+            self.grabbed = True
+
+    def test_pointer_detection(self):
+        self.assertTrue(backend._moves_pointer(self.Node([0, 1, 8])))
+        self.assertFalse(backend._moves_pointer(self.Node([])))      # keys only
+        self.assertFalse(backend._moves_pointer(self.Node([8, 11])))  # wheel only
+        self.assertFalse(backend._moves_pointer(object()))           # odd fake -> no crash
+
+
+class CalibrationRestoreTests(_IsolatedBackendTest):
+    def test_end_calibration_reapplies_what_was_live(self):
+        b = self.new_backend()
+        prof = b.profileList[0]
+        calls = []
+        b.applyToHardware = lambda p, d="", t="": calls.append((p, d, t))
+        b._live_before_cal = {"naga_v3_pro": prof, "tartarus": prof}
+        b.endCalibration()
+        self.assertEqual(calls, [(prof, "", "calibration-restore")])   # once per profile
+        b.endCalibration()
+        self.assertEqual(len(calls), 1)   # nothing left to restore
+
+    def test_nothing_live_nothing_applied(self):
+        b = self.new_backend()
+        calls = []
+        b.applyToHardware = lambda *a: calls.append(a)
+        b.endCalibration()
+        self.assertEqual(calls, [])

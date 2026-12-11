@@ -135,5 +135,51 @@
         ]
       }
     }
+  },
+  "naga_v3_pro": {
+    "name": "Razer Naga V3 Pro",
+    "kind": "Mouse",
+    "usb": "1532:00e7",
+    "usb_alt": ["1532:00e8"],
+    "views": {
+      "top": {
+        "label": "Top view",
+        "sub": "L/R click · wheel + tilt · 2 left-side keys · right key · keys behind the wheel",
+        "image": "prototype/assets/naga-v3-pro-top.png",
+        "size": [854, 1358],
+        "keys": [
+          {"id": "V3_L", "x": 160, "y": 90, "w": 150, "h": 210, "emits": "BTN_LEFT"},
+          {"id": "V3_R", "x": 480, "y": 90, "w": 170, "h": 210, "emits": "BTN_RIGHT"},
+          {"id": "V3_WHEEL", "x": 352, "y": 195, "w": 70, "h": 215, "emits": "BTN_MIDDLE"},
+          {"id": "V3_TILT_L", "x": 278, "y": 280, "w": 42, "h": 52},
+          {"id": "V3_TILT_R", "x": 456, "y": 280, "w": 42, "h": 52},
+          {"id": "V3_LEFT_FRONT", "x": 46, "y": 92, "w": 80, "h": 100},
+          {"id": "V3_LEFT_BACK", "x": 48, "y": 205, "w": 80, "h": 130},
+          {"id": "V3_RIGHT", "x": 790, "y": 300, "w": 48, "h": 120},
+          {"id": "V3_TOP", "x": 350, "y": 500, "w": 74, "h": 70},
+          {"id": "V3_MODE", "x": 350, "y": 596, "w": 74, "h": 80}
+        ]
+      },
+      "side": {
+        "label": "Side view",
+        "sub": "12-button thumb grid",
+        "image": "prototype/assets/naga-side.png",
+        "size": [1024, 512],
+        "keys": [
+          {"id": "V3_01", "x": 424, "y": 312, "w": 54, "h": 56},
+          {"id": "V3_02", "x": 410, "y": 248, "w": 54, "h": 56},
+          {"id": "V3_03", "x": 393, "y": 185, "w": 54, "h": 56},
+          {"id": "V3_04", "x": 493, "y": 305, "w": 54, "h": 56},
+          {"id": "V3_05", "x": 475, "y": 240, "w": 54, "h": 56},
+          {"id": "V3_06", "x": 459, "y": 175, "w": 54, "h": 56},
+          {"id": "V3_07", "x": 554, "y": 294, "w": 54, "h": 56},
+          {"id": "V3_08", "x": 541, "y": 232, "w": 54, "h": 56},
+          {"id": "V3_09", "x": 523, "y": 164, "w": 54, "h": 56},
+          {"id": "V3_10", "x": 617, "y": 287, "w": 54, "h": 56},
+          {"id": "V3_11", "x": 600, "y": 222, "w": 54, "h": 56},
+          {"id": "V3_12", "x": 586, "y": 160, "w": 54, "h": 56}
+        ]
+      }
+    }
   }
 }

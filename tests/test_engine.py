@@ -134,9 +134,13 @@ class UntranslatableTests(unittest.TestCase):
             engine.output("ZZZ_not_a_key")
 
     def test_unsupported_placeholder(self):
-        for v in ("DPI +", "DPI -", "DPI1", "DPI2"):
+        for v in ("DPI1", "DPI2"):
             with self.assertRaises(engine.Untranslatable):
                 engine.output(v)
+
+    def test_dpi_placeholders_are_device_actions(self):
+        self.assertEqual(engine.output("DPI +"), ("keyboard", "KEY_MACRO1"))
+        self.assertEqual(engine.output("DPI -"), ("keyboard", "KEY_MACRO2"))
 
 
 class BuildPresetTests(unittest.TestCase):
@@ -929,5 +933,14 @@ class LoadLayoutsTests(unittest.TestCase):
         self.assertIn("tartarus", engine.load_layouts())
 
 
+class ScrollMotionTests(unittest.TestCase):
+    def test_wheel_motion_is_refused_keys_are_not(self):
+        for code in (0x06, 0x08, 0x0B, 0x0C):
+            self.assertIsNotNone(engine.scroll_motion_reason(2, code))
+        self.assertIsNone(engine.scroll_motion_reason(2, 0x00))   # REL_X
+        self.assertIsNone(engine.scroll_motion_reason(1, 0x08))   # KEY_7, not REL
+
+
 if __name__ == "__main__":
     unittest.main()
+

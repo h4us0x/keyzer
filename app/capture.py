@@ -69,6 +69,17 @@ def device_hash(dev: "evdev.InputDevice") -> str:
     return hashlib.md5(s.encode()).hexdigest().lower()
 
 
+def iface_of(dev: "evdev.InputDevice") -> str:
+    """The USB interface a node sits on (``"input1"`` from ``usb-…/input1``), or ''.
+
+    A device reached over two connections (cable + wireless receiver) exposes the
+    same interfaces on both, but each node hashes differently. Recording the
+    interface lets engine re-target a capture onto the other connection's node."""
+    phys = str(getattr(dev, "phys", "") or "")
+    tail = phys.rsplit("/", 1)[-1] if "/" in phys else ""
+    return tail if tail.startswith("input") else ""
+
+
 def code_name(etype: int, code: int) -> str:
     """Human label for an event, e.g. 'KEY_ESC' / 'BTN_LEFT' (display only)."""
     name = ecodes.bytype.get(etype, {}).get(code, str(code))
@@ -89,6 +100,10 @@ def classify_event(ev, dev) -> dict | None:
     payload = {"type": ev.type, "code": ev.code,
                "origin_hash": device_hash(dev),
                "node": dev.path, "name": code_name(ev.type, ev.code)}
+    iface = iface_of(dev)
+    if iface:   # lets engine map this capture onto another connection's node
+        payload["iface"] = iface
+        payload["node_name"] = getattr(dev, "name", "")
     if is_wheel:  # store direction so input-remapper can match the notch
         payload["analog_threshold"] = 1 if ev.value > 0 else -1
     return payload
@@ -96,7 +111,8 @@ def classify_event(ev, dev) -> dict | None:
 
 def _entry(payload: dict) -> dict:
     """The persisted shape of one captured event (drops the display-only node/name)."""
-    entry = {k: payload[k] for k in ("type", "code", "origin_hash") if k in payload}
+    entry = {k: payload[k] for k in ("type", "code", "origin_hash", "iface", "node_name")
+             if k in payload}
     if "analog_threshold" in payload:
         entry["analog_threshold"] = payload["analog_threshold"]
     return entry
@@ -123,7 +139,11 @@ def find_nodes(vendor: int, product: int) -> list["evdev.InputDevice"]:
             dev = evdev.InputDevice(path)
         except (PermissionError, OSError):
             continue
-        if dev.info.vendor == vendor and dev.info.product == product:
+        # input-remapper's own forwarded/virtual nodes copy the real device's ids;
+        # they aren't hardware (input-remapper skips them the same way)
+        virtual = (dev.name.startswith("input-remapper")
+                   or str(dev.phys or "").startswith("input-remapper"))
+        if dev.info.vendor == vendor and dev.info.product == product and not virtual:
             nodes.append(dev)
         else:
             dev.close()
@@ -136,18 +156,51 @@ def preset_dir_name(nodes: list["evdev.InputDevice"]) -> str:
     return sorted((d.name for d in nodes), key=len)[0]
 
 
+def usb_ids(dev_layout: dict) -> list[tuple[int, int]]:
+    """Every (vendor, product) a layout answers to: ``usb`` plus the optional
+    ``usb_alt`` list (e.g. a mouse's wireless receiver). Malformed ids are skipped."""
+    ids = []
+    raw = [dev_layout.get("usb", "")] + list(dev_layout.get("usb_alt") or [])
+    for item in raw:
+        try:
+            vendor, product = (int(x, 16) for x in str(item).split(":"))
+        except ValueError:
+            continue
+        if (vendor, product) not in ids:
+            ids.append((vendor, product))
+    return ids
+
+
 def open_nodes(dev_layout: dict) -> tuple[str | None, list]:
-    """Open every evdev node for one device from its layouts.json entry. Returns
-    (preset_name, nodes), or (None, []) if the usb id is malformed or no matching
-    device is plugged in / readable. The caller owns closing the nodes."""
-    try:
-        vendor, product = (int(x, 16) for x in dev_layout.get("usb", "").split(":"))
-    except ValueError:
-        return None, []
-    nodes = find_nodes(vendor, product)
+    """Open every evdev node for one device from its layouts.json entry — across all
+    of its usb ids, so calibration hears the key whether it arrives over the cable
+    or the receiver. Returns (preset_name, nodes), or (None, []) if no usb id is
+    valid or nothing matching is plugged in / readable. The caller owns closing."""
+    nodes = []
+    for vendor, product in usb_ids(dev_layout):
+        nodes.extend(find_nodes(vendor, product))
     if not nodes:
         return None, []
     return preset_dir_name(nodes), nodes
+
+
+def unique_key(dev: "evdev.InputDevice") -> str:
+    """Reproduce input-remapper's groups.get_unique_key: one string per physical
+    connection. input-remapper sorts its groups by it and suffixes repeated names
+    (' 2', ' 3' …) in that order, so this tells which group key is which connection."""
+    return (f"{dev.info.bustype}_{dev.info.vendor}_{dev.info.product}_"
+            f"{dev.uniq}_{str(dev.phys or '').split('/')[0] or '-'}")
+
+
+def connections(dev_layout: dict) -> list[list]:
+    """The device's live connections, each a list of open nodes, in input-remapper's
+    group order. A mouse plugged in by cable *and* paired to its receiver yields two.
+    The caller owns closing every node."""
+    _, nodes = open_nodes(dev_layout)
+    by_key: dict[str, list] = {}
+    for d in nodes:
+        by_key.setdefault(unique_key(d), []).append(d)
+    return [by_key[k] for k in sorted(by_key)]
 
 
 # How long to keep gathering keys pressed together with the first one. A button

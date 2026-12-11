@@ -183,5 +183,137 @@
         "code": 13
       }
     }
+  },
+  "naga_v3_pro": {
+    "device_name": "Razer Naga V3 Pro",
+    "usb": "1532:00e7",
+    "captured": {
+      "V3_L": {
+        "type": 1,
+        "code": 272
+      },
+      "V3_R": {
+        "type": 1,
+        "code": 273
+      },
+      "V3_WHEEL": {
+        "type": 1,
+        "code": 274
+      },
+      "V3_TILT_L": {
+        "type": 1,
+        "code": 185,
+        "iface": "input0",
+        "node_name": "Razer Naga V3 Pro"
+      },
+      "V3_TILT_R": {
+        "type": 1,
+        "code": 186,
+        "iface": "input0",
+        "node_name": "Razer Naga V3 Pro"
+      },
+      "V3_LEFT_FRONT": {
+        "type": 1,
+        "code": 183,
+        "iface": "input1",
+        "node_name": "Razer Naga V3 Pro"
+      },
+      "V3_LEFT_BACK": {
+        "type": 1,
+        "code": 184,
+        "iface": "input1",
+        "node_name": "Razer Naga V3 Pro"
+      },
+      "V3_RIGHT": {
+        "type": 1,
+        "code": 187,
+        "iface": "input1",
+        "node_name": "Razer Naga V3 Pro"
+      },
+      "V3_TOP": {
+        "type": 1,
+        "code": 98,
+        "iface": "input1",
+        "node_name": "Razer Naga V3 Pro"
+      },
+      "V3_MODE": {
+        "type": 1,
+        "code": 188,
+        "iface": "input1",
+        "node_name": "Razer Naga V3 Pro"
+      },
+      "V3_01": {
+        "type": 1,
+        "code": 2,
+        "iface": "input2",
+        "node_name": "Razer Naga V3 Pro"
+      },
+      "V3_02": {
+        "type": 1,
+        "code": 3,
+        "iface": "input2",
+        "node_name": "Razer Naga V3 Pro"
+      },
+      "V3_03": {
+        "type": 1,
+        "code": 4,
+        "iface": "input2",
+        "node_name": "Razer Naga V3 Pro"
+      },
+      "V3_04": {
+        "type": 1,
+        "code": 5,
+        "iface": "input2",
+        "node_name": "Razer Naga V3 Pro"
+      },
+      "V3_05": {
+        "type": 1,
+        "code": 6,
+        "iface": "input2",
+        "node_name": "Razer Naga V3 Pro"
+      },
+      "V3_06": {
+        "type": 1,
+        "code": 7,
+        "iface": "input2",
+        "node_name": "Razer Naga V3 Pro"
+      },
+      "V3_07": {
+        "type": 1,
+        "code": 8,
+        "iface": "input2",
+        "node_name": "Razer Naga V3 Pro"
+      },
+      "V3_08": {
+        "type": 1,
+        "code": 9,
+        "iface": "input2",
+        "node_name": "Razer Naga V3 Pro"
+      },
+      "V3_09": {
+        "type": 1,
+        "code": 10,
+        "iface": "input2",
+        "node_name": "Razer Naga V3 Pro"
+      },
+      "V3_10": {
+        "type": 1,
+        "code": 11,
+        "iface": "input2",
+        "node_name": "Razer Naga V3 Pro"
+      },
+      "V3_11": {
+        "type": 1,
+        "code": 12,
+        "iface": "input2",
+        "node_name": "Razer Naga V3 Pro"
+      },
+      "V3_12": {
+        "type": 1,
+        "code": 13,
+        "iface": "input2",
+        "node_name": "Razer Naga V3 Pro"
+      }
+    }
   }
 }

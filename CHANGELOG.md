@@ -25,6 +25,18 @@ first release.
 - Drag-to-align hotspot editor for fitting the overlay to a device image.
 - Quality gates: a unit-test suite and an offscreen render gate covering every UI
   state (`tools/check.sh`), plus a UAT guide.
+- Razer Naga V3 Pro (`1532:00e7` cable, `1532:00e8` HyperSpeed receiver): layout
+  with all top buttons, default key map, and one preset per connection so bindings
+  work on cable and receiver alike.
+- Device tab (OpenRazer): DPI stages and slider, polling rate, scroll-wheel mode,
+  Smart Reel, acceleration and battery.
+- Device actions bindable like keys: DPI Stage Up / Down, DPI Cycle, DPI Clutch,
+  Scroll Mode, Smart Reel. They emit reserved trigger keys no application sees; a
+  small user service (`app/actions.py`, installed on first use) runs them through
+  OpenRazer and shows a desktop notification.
+- The bind panel groups bindings Synapse-style: Keyboard, Mouse, Sensitivity,
+  Scroll wheel, Media, Other.
+- The device list shows only devices that are plugged in (all of them when none is).
 
 ### Security
 - `install.sh` now grants Razer input access via a vendor-scoped udev rule
@@ -34,6 +46,14 @@ first release.
   place its preset file outside the input-remapper presets directory.
 
 ### Fixed
+- The test suite no longer drives the real input-remapper daemon (or systemd):
+  backend apply tests used to stop a plugged-in device's live remapping.
+- Calibration refuses scroll-wheel motion, which used to be recorded as the
+  armed key and then fired on every scroll.
+- Calibrating a mouse no longer grabs its pointer node, so the cursor and clicks
+  keep working; remapping that was live before calibration is re-applied after it.
+- OpenRazer is restarted (rate-limited) when a device is plugged in but unknown to
+  the daemon, e.g. a mouse switched from cable to an already-present receiver.
 - A corrupt or missing `layouts.json` now exits with a clear one-line message
   instead of a raw JSON traceback at startup (app and `capture.py`).
 - `capture.py` writes `captures.json` atomically — a crash mid-write can no

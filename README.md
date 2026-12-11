@@ -42,8 +42,11 @@
 | Razer Tartarus Chroma (keypad) | `1532:0208` | keypad |
 | Razer Tartarus Pro (keypad) | `1532:0244` | keypad |
 | Razer Naga Pro (mouse) | `1532:008f` | top (L/R click · wheel + tilt · sensitivity) · side (12-button thumb grid) |
+| Razer Naga V3 Pro (mouse — cable or HyperSpeed receiver) | `1532:00e7` / `1532:00e8` | top (L/R click · wheel + tilt · 2 left keys · right key · 2 buttons behind the wheel) · side (12-button thumb grid) |
 
 The Tartarus Chroma has no bundled default key map yet, so run **Calibrate** once before its bindings will apply (the Tartarus Pro and Naga Pro ship with one).
+
+The Naga V3 Pro gets one input-remapper preset per connection (cable and receiver show up as separate devices), so its bindings work either way. Its **Device** tab (DPI, polling rate, scroll wheel, battery) needs an OpenRazer build that knows the V3 Pro — at the time of writing that is [openrazer#2904](https://github.com/openrazer/openrazer/pull/2904); remapping works without it.
 
 Adding a device is just an entry in [`layouts.json`](layouts.json) — no code change. PRs welcome for more Razer gear.
 
@@ -64,13 +67,13 @@ Synapse is more capable:
 | **Profiles** | ✅ Yes — plain JSON, import/export, version-control friendly | ✅ Yes — with cloud sync |
 | **Per-app / per-game auto-switch** | ❌ Not yet ([roadmap](#roadmap)) | ✅ Yes |
 | **RGB / Chroma lighting** | ⚠️ Per-zone colour, brightness & effects (needs OpenRazer) | ✅ Full Chroma Studio (per-key, animations, app sync) |
-| **DPI / sensitivity stages** | ❌ No (a hardware function) | ✅ Yes |
+| **DPI / sensitivity stages** | ⚠️ Via OpenRazer — DPI stages, polling rate, scroll-wheel mode, battery (Device tab), plus bindable DPI / scroll-wheel actions with a desktop notification | ✅ Yes |
 | **Hypershift / second layer** | ✅ Yes — hold a key for a whole second layer | ✅ Yes |
 | **8-way thumb-pad modes (4-way / 8-way)** | ✅ Yes — per device, per profile | ✅ Yes |
 | **Visual calibration** | ✅ In-app (click a key, press it) | ✅ N/A (knows its own devices) |
 | **Profile compare / diff** | ✅ Yes — see what changed between profiles | ❌ No |
 | **On-board memory (profile saved on the device)** | ❌ No — applies live through the OS, so it works system-wide | ✅ Yes — travels with the device |
-| **Supported devices** | ⚠️ Tartarus Chroma + Tartarus Pro + Naga Pro (more via a JSON entry) | ✅ The full Razer lineup |
+| **Supported devices** | ⚠️ Tartarus Chroma + Tartarus Pro + Naga Pro + Naga V3 Pro (more via a JSON entry) | ✅ The full Razer lineup |
 | **Support** | Community / unofficial | Official (Razer) |
 
 **The takeaway:** if you're on Windows, use Synapse. If you're on Linux and want
@@ -79,7 +82,7 @@ event codes — that's what KEYZER is for.
 
 ## Install
 
-KEYZER needs two things, both packaged on Ubuntu/Debian: the **input-remapper** engine and **PySide6** (the Qt6 UI). OpenRazer is **optional** (lighting only).
+KEYZER needs two things, both packaged on Ubuntu/Debian: the **input-remapper** engine and **PySide6** (the Qt6 UI). OpenRazer is **optional** (lighting, the Device tab and device actions).
 
 **TL;DR** (Ubuntu/Debian) — clone, run the installer, launch:
 
@@ -207,6 +210,9 @@ KEYZER talks to input-remapper only through its CLI / preset files / DBus — ne
 - [x] Per-device 4-way/8-way thumb-pad mode (smooth movement vs eight discrete binds)
 - [x] Profile compare/diff + honest apply-health readout
 - [x] Demo mode (`--demo`) — try KEYZER with no hardware
+- [x] Device tab: DPI stages, polling rate, scroll wheel, battery (OpenRazer)
+- [x] Device actions bindable like keys — DPI stage up/down/cycle/clutch, scroll mode, Smart Reel — with a desktop notification
+- [x] Device list shows only what's plugged in (hot-plug aware)
 - [ ] App-aware profile switching (GNOME/Wayland active-window)
 - [ ] Timed/recorded macros in the UI
 - [ ] `.deb` package (`Depends: input-remapper, python3-pyside6.*`, `Recommends: openrazer-meta`)

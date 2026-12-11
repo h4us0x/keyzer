@@ -25,6 +25,9 @@ from pathlib import Path
 
 # Headless Qt — must be set before PySide6 is imported by anyone.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# Hardware-independent: the backend's "which devices are plugged in" scan reads
+# this instead of /sys/bus/usb, so a Razer on the dev box can't change test results.
+os.environ.setdefault("KEYZER_USB_SYSFS", "/nonexistent/keyzer-test-usb")
 
 warnings.filterwarnings("ignore")
 
@@ -32,3 +35,30 @@ REPO = Path(__file__).resolve().parent.parent
 APP = REPO / "app"
 if str(APP) not in sys.path:
     sys.path.insert(0, str(APP))
+
+# Never drive the real input-remapper daemon or systemd from a test run: a test
+# that applies a profile would otherwise start/stop presets on the developer's
+# actual devices (it did — every run stopped a plugged-in Naga's injection).
+# Tests that need daemon behaviour patch engine._control themselves.
+import subprocess as _subprocess  # noqa: E402
+
+import actions as _actions  # noqa: E402
+import engine as _engine  # noqa: E402
+
+
+def _offline_control(*args):
+    return _subprocess.CompletedProcess(list(args), 1, "", "input-remapper offline (test isolation)")
+
+
+_engine._control = _offline_control
+_actions.real_ensure_service = _actions.ensure_service   # for the one test that checks it
+_actions.ensure_service = lambda: None
+
+# engine.CONNECTIONS is fixed at import (from the real XDG_CONFIG_HOME); point it at a
+# throwaway file so apply tests never write the developer's ~/.config/keyzer.
+import atexit as _atexit  # noqa: E402
+import tempfile as _tempfile  # noqa: E402
+
+_conn_dir = _tempfile.TemporaryDirectory(prefix="keyzer-test-")
+_atexit.register(_conn_dir.cleanup)
+_engine.CONNECTIONS = Path(_conn_dir.name) / "connections.json"

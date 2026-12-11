@@ -48,8 +48,64 @@ Rectangle {
     property string curProfile: "Gaming"
     property string selKey: ""
     property string capValue: ""
+    // Synapse-style function categories for the bind panel
+    property string bindCat: "keyboard"
+    readonly property var actionList: backend.actionCatalog()
+    function actionHelp(v) {
+        var l = (v || "").trim().toLowerCase()
+        for (var i = 0; i < actionList.length; i++)
+            if (actionList[i].label.toLowerCase() === l) return actionList[i].help
+        return ""
+    }
+    function actionsIn(ids) { return actionList.filter(function (a) { return ids.indexOf(a.id) !== -1 }) }
+    readonly property var bindCats: [
+        { id: "keyboard", label: "Keyboard", chips: ["Esc", "Tab", "Shift", "Ctrl", "Alt", "Space", "Enter", "↑", "↓", "←", "→",
+                                                       "Q", "W", "E", "R", "F", "1", "2", "3",
+                                                       "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"] },
+        { id: "mouse", label: "Mouse", chips: ["LMB", "RMB", "MMB", "Prev", "Next"] },
+        { id: "sensitivity", label: "Sensitivity", actions: ["dpi_up", "dpi_down", "dpi_cycle", "dpi_clutch"] },
+        { id: "scroll", label: "Scroll wheel", actions: ["scroll_mode", "smart_reel"] },
+        { id: "media", label: "Media", chips: ["Vol+", "Vol-", "Mute", "Play"] },
+        { id: "other", label: "Other", chips: ["Copy", "Paste", "Undo", "Disable"] }
+    ]
+    function catOf(id) { for (var i = 0; i < bindCats.length; i++) if (bindCats[i].id === id) return bindCats[i]; return bindCats[0] }
     property bool aligning: false
     property bool lighting: false
+    // devices in the left rail: only what's plugged in; everything when nothing is
+    readonly property bool noneConnected: backend.connectedIds.length === 0
+    readonly property var railIds: noneConnected ? backend.deviceIds() : backend.connectedIds
+    function ensureVisibleDevice() {
+        if (root.railIds.indexOf(root.curDev) === -1 && root.railIds.length > 0)
+            switchDevice(root.railIds[0])
+    }
+    property bool deviceTab: false           // DEVICE panel (DPI / polling / scroll / battery) open
+    property var devSettings: ({})           // last hardware snapshot for curDev (OpenRazer)
+    property bool devChecking: false
+    property int devStage: 0                 // 1-based active DPI stage being edited (0 = none)
+    property int devDpi: 0                   // DPI shown while dragging (optimistic)
+    function enterDevice() { root.devChecking = true; backend.requestDeviceSettings(root.curDev) }
+    function onDeviceSettings(dev, snap) {
+        if (dev !== root.curDev) return
+        root.devChecking = false
+        root.devSettings = snap || {}
+        root.devDpi = (snap && snap.dpi) ? snap.dpi[0] : 0
+        root.devStage = (snap && snap.stages) ? snap.stages.active : 0
+    }
+    function setDevice(key, value) { backend.setDeviceSetting(root.curDev, key, value) }
+    // DPI slider: square-root scale so the useful low range isn't a few pixels wide
+    function dpiToPos(v) { var m = devSettings.max_dpi || 30000; return Math.sqrt(Math.max(0, v - 100) / Math.max(1, m - 100)) }
+    function posToDpi(p) { var m = devSettings.max_dpi || 30000; return Math.round((100 + p * p * (m - 100)) / 50) * 50 }
+    function commitDpi(v) {
+        v = Math.max(100, Math.min(devSettings.max_dpi || 30000, v))
+        root.devDpi = v
+        if (devSettings.stages && root.devStage > 0) {
+            // like Synapse: the slider edits the active stage, so the DPI button cycle keeps it
+            var list = devSettings.stages.list.slice()
+            list[root.devStage - 1] = v
+            setDevice("stages", { active: root.devStage, list: list })
+        }
+        setDevice("dpi", v)
+    }
     property bool listening: false
     property int litStep: 0
     // last lighting applied per device (drives the TRUTHFUL on-device preview);
@@ -250,7 +306,18 @@ Rectangle {
 
     // ---------- logic ----------
     function firstView(dev) { return backend.viewNames(dev)[0] }
-    function selectKey(id) { selKey = id; capValue = ""; listening = false }
+    function selectKey(id) {
+        selKey = id; capValue = ""; listening = false
+        // open the category the current binding lives in (Synapse shows the bound function)
+        var b = (bindMap[id] || "").trim().toLowerCase()
+        for (var i = 0; i < bindCats.length; i++) {
+            var c = bindCats[i]
+            var hit = c.actions ? actionsIn(c.actions).some(function (a) { return a.label.toLowerCase() === b })
+                                : (c.chips || []).some(function (x) { return x.toLowerCase() === b })
+            if (hit) { bindCat = c.id; return }
+        }
+        if (b !== "") bindCat = "keyboard"
+    }
     function deselect() { selKey = ""; capValue = ""; listening = false; pickingHoldKey = false }
     function setLayer(l) { root.bindLayer = l; root.pickingHoldKey = false; root.deselect() }
     function refreshThumbMode() { root.thumbMode = backend.thumbModeFor(root.curProfile, root.curDev) || "8way" }
@@ -286,6 +353,7 @@ Rectangle {
             return
         }
         curDev = dev; curView = firstView(dev); deselect(); syncLightDevice()
+        if (root.deviceTab) { root.devSettings = ({}); enterDevice() }
     }
     function markDirty() { dirtyText = "● Unsaved → autosaving…"; dirtyTimer.restart() }
     function showToast(m) { toast.msg = m; toast.show() }
@@ -383,7 +451,7 @@ Rectangle {
     function enterCalibrate() {
         var r = backend.beginCalibration(root.curDev)
         if (!r.ok) { showToast(r.error); return false }
-        root.aligning = false; root.lighting = false; root.deselect()
+        root.aligning = false; root.lighting = false; root.deviceTab = false; root.deselect()
         root.calBindable = backend.bindableIds(root.curDev)
         root.calibrating = true
         refreshCaptured()
@@ -401,16 +469,18 @@ Rectangle {
     // Align are mutually-exclusive tabs: setPanel tears down whatever we're leaving and
     // enters the chosen one — replacing the mutual-exclusion logic that used to be
     // duplicated inside each toggle.
-    function currentPanel() { return root.calibrating ? "calibrate" : root.lighting ? "lighting" : root.aligning ? "align" : "bind" }
+    function currentPanel() { return root.calibrating ? "calibrate" : root.lighting ? "lighting" : root.aligning ? "align" : root.deviceTab ? "device" : "bind" }
     function setPanel(mode) {
         if (currentPanel() === mode) return
         if (root.calibrating && mode !== "calibrate") exitCalibrate()
         if (root.lighting && mode !== "lighting") { root.lighting = false; backend.setSetting("lighting", false) }
         if (root.aligning && mode !== "align") root.aligning = false
+        if (root.deviceTab && mode !== "device") root.deviceTab = false
         root.deselect()
         if (mode === "calibrate") enterCalibrate()
         else if (mode === "lighting") { root.lighting = true; backend.setSetting("lighting", true); enterLighting() }
         else if (mode === "align") root.aligning = true
+        else if (mode === "device") { root.deviceTab = true; enterDevice() }
     }
     // Keys that are modifiers on their own — a lone press of one isn't a binding.
     readonly property var modifierKeys: [Qt.Key_Control, Qt.Key_Shift, Qt.Key_Alt, Qt.Key_Meta,
@@ -448,12 +518,15 @@ Rectangle {
         // offscreen QA: drive initial state from env vars
         var q = backend.qaState()
         if (q.KEYZER_DEV) switchDevice(q.KEYZER_DEV)
+        else ensureVisibleDevice()   // start on a device that's actually plugged in
         if (q.KEYZER_VIEW) curView = q.KEYZER_VIEW
         if (q.KEYZER_PROFILE) curProfile = q.KEYZER_PROFILE
         if (q.KEYZER_THUMBMODE) thumbMode = q.KEYZER_THUMBMODE
         if (q.KEYZER_LIGHTING === "1") lighting = true
         if (q.KEYZER_ALIGN === "1") aligning = true
+        if (q.KEYZER_DEVICEPANEL === "1") setPanel("device")
         if (q.KEYZER_SELECT) selectKey(q.KEYZER_SELECT)
+        if (q.KEYZER_BINDCAT) bindCat = q.KEYZER_BINDCAT
         if (q.KEYZER_LISTEN === "1") { if (selKey === "") selectKey("TAR_08"); listening = true }
         if (q.KEYZER_RESULT) {   // QA: render the apply-result overlay with sample data
             root.applyResult = { ok: false, message: "Applied with issues — see below.", devices: [
@@ -494,11 +567,17 @@ Rectangle {
         onTriggered: { root.applying++; backend.applyToHardware(root.curProfile, "", "") }
     }
     Timer { running: root.lighting; interval: 220; repeat: true; onTriggered: root.litStep++ }
+    // hot-plug: notice a device being plugged in / pulled (cheap sysfs scan)
+    Timer { running: !backend.demo; interval: 3000; repeat: true; onTriggered: backend.refreshConnected() }
+    // keep battery / charging fresh while the Device panel is open
+    Timer { running: root.deviceTab && !backend.demo; interval: 30000; repeat: true; onTriggered: backend.requestDeviceSettings(root.curDev) }
 
     // live calibration: each physical press the worker captures lands here
     Connections {
         target: backend
         function onLightingDevicesReady(snap) { root.onLightingReady(snap) }
+        function onDeviceSettingsReady(dev, snap) { root.onDeviceSettings(dev, snap) }
+        function onConnectedChanged() { root.ensureVisibleDevice() }
         function onLightingOpFailed(msg) {
             root.showToast(msg || "lighting failed")
             // a failed sync/brightness op left the optimistic toggle/slider ahead of
@@ -780,7 +859,7 @@ Rectangle {
         }
         HoverHandler { id: hov; cursorShape: root.aligning ? Qt.SizeAllCursor : Qt.PointingHandCursor }
         TapHandler {
-            enabled: !root.aligning && !root.lighting
+            enabled: !root.aligning && !root.lighting && !root.deviceTab
             onTapped: {
                 if (hs.unavailable !== "") { root.showToast(hs.unavailable); return }
                 if (hs.comboOff) { root.showToast("Diagonals are automatic in 4-way mode"); return }
@@ -983,7 +1062,8 @@ Rectangle {
                 id: tabBar
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 2
-                Tab { label: "CUSTOMIZE"; active: !root.lighting && !root.aligning && !root.calibrating; onPicked: root.setPanel("bind") }
+                Tab { label: "CUSTOMIZE"; active: !root.lighting && !root.aligning && !root.calibrating && !root.deviceTab; onPicked: root.setPanel("bind") }
+                Tab { label: "DEVICE"; enabled: backend.deps.openrazer; active: root.deviceTab; onPicked: root.setPanel("device") }
                 Tab { label: "LIGHTING"; enabled: backend.deps.openrazer; active: root.lighting; onPicked: root.setPanel("lighting") }
                 Tab { label: "CALIBRATE"; enabled: backend.deps.inputRemapper; active: root.calibrating; onPicked: root.setPanel("calibrate") }
                 Tab { label: "ALIGN"; active: root.aligning; onPicked: root.setPanel("align") }
@@ -1075,7 +1155,7 @@ Rectangle {
                 spacing: 8
                 Text { text: "DEVICES"; color: root.muted2; font.pixelSize: 10; font.letterSpacing: 1.5; bottomPadding: 6 }
                 Repeater {
-                    model: backend.deviceIds()
+                    model: root.railIds
                     RailDevice {
                         width: parent.width
                         devName: backend.layouts[modelData].name.replace("Razer ", "")
@@ -1083,6 +1163,12 @@ Rectangle {
                         active: root.curDev === modelData
                         onChosen: root.switchDevice(modelData)
                     }
+                }
+                Text {
+                    visible: root.noneConnected
+                    width: parent.width; wrapMode: Text.WordWrap; topPadding: 10
+                    color: root.amber; font.pixelSize: 11
+                    text: "No Razer device plugged in — showing all supported devices."
                 }
                 Text {
                     width: parent.width; wrapMode: Text.WordWrap; topPadding: 16
@@ -1104,7 +1190,7 @@ Rectangle {
             // empty state
             Column {
                 anchors { top: parent.top; topMargin: 60; horizontalCenter: parent.horizontalCenter }
-                spacing: 14; visible: !root.lighting && !root.calibrating && root.selKey === ""
+                spacing: 14; visible: !root.lighting && !root.calibrating && !root.deviceTab && root.selKey === ""
                 Text { anchors.horizontalCenter: parent.horizontalCenter; text: "⊕"; color: root.green; font.pixelSize: 40; opacity: 0.6 }
                 Text { horizontalAlignment: Text.AlignHCenter; text: "Select a key on the device\nto map it."; color: root.muted2; font.pixelSize: 13; lineHeight: 1.4 }
             }
@@ -1137,6 +1223,155 @@ Rectangle {
                     Text { text: "•  Click any key to jump to it"; color: root.muted2; font.pixelSize: 12 }
                     Text { text: "•  Space — skip the current key"; color: root.muted2; font.pixelSize: 12 }
                     Text { text: "•  Esc or Done — finish"; color: root.muted2; font.pixelSize: 12 }
+                }
+            }
+
+            // ---------- device inspector: DPI / polling / scroll wheel / battery (OpenRazer) ----------
+            Flickable {
+                anchors { fill: parent; margins: 20 }
+                visible: root.deviceTab; clip: true
+                contentHeight: dvCol.implicitHeight
+                Column {
+                    id: dvCol
+                    width: parent.width; spacing: 14
+                    readonly property var ds: root.devSettings
+                    readonly property bool ready: ds && ds.ok === true
+                    Text { text: "Device"; color: root.txt; font.pixelSize: 15; font.bold: true }
+                    Text { text: dvCol.ready ? dvCol.ds.name : (root.device ? root.device.name : root.curDev)
+                           color: root.green; font.pixelSize: 13; font.bold: true }
+                    Text {
+                        visible: !dvCol.ready
+                        width: parent.width; wrapMode: Text.WordWrap; color: root.muted; font.pixelSize: 12; lineHeight: 1.35
+                        text: root.devChecking ? "Reading the device…"
+                              : (dvCol.ds && dvCol.ds.error ? ("OpenRazer: " + dvCol.ds.error)
+                                 : "No hardware settings for this device — is it plugged in and supported by OpenRazer?")
+                    }
+                    Rectangle {   // Recheck
+                        visible: !dvCol.ready && !root.devChecking
+                        width: dvRc.implicitWidth + 24; height: 28; radius: 7; color: root.panel2; border.width: 1; border.color: root.lineC
+                        Text { id: dvRc; anchors.centerIn: parent; text: "↻ Recheck"; color: root.txt; font.pixelSize: 12 }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.enterDevice() }
+                    }
+
+                    // BATTERY
+                    Column {
+                        visible: dvCol.ready && dvCol.ds.battery !== undefined && dvCol.ds.battery !== null
+                        width: parent.width; spacing: 7
+                        Text { text: "BATTERY"; color: root.muted2; font.pixelSize: 10; font.letterSpacing: 1.6 }
+                        Row {
+                            spacing: 10
+                            Rectangle {
+                                width: 150; height: 14; radius: 4; color: root.panel2; border.width: 1; border.color: root.line2
+                                anchors.verticalCenter: parent.verticalCenter
+                                Rectangle {
+                                    anchors { left: parent.left; top: parent.top; bottom: parent.bottom; margins: 2 }
+                                    radius: 3; width: Math.max(4, (parent.width - 4) * (dvCol.ds.battery || 0) / 100)
+                                    color: (dvCol.ds.battery || 0) <= 15 ? root.danger : (dvCol.ds.battery || 0) <= 35 ? root.amber : root.greenDim
+                                }
+                            }
+                            Text { text: (dvCol.ds.battery || 0) + "%" + (dvCol.ds.charging ? "  ⚡ charging" : "")
+                                   color: root.txt; font.pixelSize: 13; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
+                        }
+                    }
+
+                    // DPI
+                    Rectangle { visible: dvCol.ready && !!dvCol.ds.dpi; width: parent.width; height: 1; color: root.lineC }
+                    Column {
+                        visible: dvCol.ready && !!dvCol.ds.dpi
+                        width: parent.width; spacing: 9
+                        Row {
+                            width: parent.width
+                            Text { text: "SENSITIVITY (DPI)"; color: root.muted2; font.pixelSize: 10; font.letterSpacing: 1.6; width: parent.width - dpiVal.width }
+                            Text { id: dpiVal; text: root.devDpi; color: root.green; font.pixelSize: 18; font.bold: true }
+                        }
+                        // stages: click one to make it active; the slider then edits it
+                        Text { visible: !!dvCol.ds.stages; text: "Stages — the DPI buttons cycle through these"; color: root.muted2; font.pixelSize: 11 }
+                        Flow {
+                            visible: !!dvCol.ds.stages
+                            width: parent.width; spacing: 6
+                            Repeater {
+                                model: dvCol.ds.stages ? dvCol.ds.stages.list : []
+                                SelPill {
+                                    label: (index + 1) + " · " + modelData
+                                    selected: root.devStage === index + 1
+                                    onPicked: {
+                                        root.devStage = index + 1; root.devDpi = modelData
+                                        root.setDevice("stages", { active: index + 1, list: dvCol.ds.stages.list })
+                                        root.setDevice("dpi", modelData)
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle {
+                            id: dpiTrack
+                            width: parent.width; height: 16; radius: 8; color: root.panel2; border.width: 1; border.color: root.line2
+                            Rectangle { anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
+                                width: Math.max(8, root.dpiToPos(root.devDpi) * parent.width); radius: 8; color: root.greenDim }
+                            Rectangle { width: 4; height: parent.height + 6; radius: 2; color: "white"
+                                y: -3; x: Math.min(parent.width - 4, root.dpiToPos(root.devDpi) * (parent.width - 4)) }
+                            MouseArea {
+                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor; preventStealing: true
+                                function setFrom(mx) { root.devDpi = Math.max(100, root.posToDpi(Math.max(0, Math.min(1, mx / width)))) }
+                                onPressed: function (m) { setFrom(m.x) }
+                                onPositionChanged: function (m) { if (pressed) setFrom(m.x) }
+                                onReleased: root.commitDpi(root.devDpi)
+                            }
+                        }
+                        Row {
+                            spacing: 6
+                            Chip { label: "− 50"; onPicked: root.commitDpi(root.devDpi - 50) }
+                            Chip { label: "+ 50"; onPicked: root.commitDpi(root.devDpi + 50) }
+                            Text { text: "max " + (dvCol.ds.max_dpi || "?"); color: root.muted2; font.pixelSize: 11; anchors.verticalCenter: parent.verticalCenter; leftPadding: 6 }
+                        }
+                    }
+
+                    // POLLING RATE
+                    Rectangle { visible: dvCol.ready && !!dvCol.ds.poll_rates; width: parent.width; height: 1; color: root.lineC }
+                    Column {
+                        visible: dvCol.ready && !!dvCol.ds.poll_rates
+                        width: parent.width; spacing: 9
+                        Text { text: "POLLING RATE"; color: root.muted2; font.pixelSize: 10; font.letterSpacing: 1.6 }
+                        Flow {
+                            width: parent.width; spacing: 6
+                            Repeater {
+                                model: dvCol.ds.poll_rates || []
+                                SelPill { label: modelData + " Hz"; selected: dvCol.ds.poll_rate === modelData
+                                          onPicked: root.setDevice("poll_rate", modelData) }
+                            }
+                        }
+                    }
+
+                    // SCROLL WHEEL
+                    Rectangle { visible: dvCol.ready && !!dvCol.ds.scroll_modes; width: parent.width; height: 1; color: root.lineC }
+                    Column {
+                        visible: dvCol.ready && (!!dvCol.ds.scroll_modes || dvCol.ds.smart_reel !== undefined || dvCol.ds.scroll_accel !== undefined)
+                        width: parent.width; spacing: 11
+                        Text { text: "SCROLL WHEEL"; color: root.muted2; font.pixelSize: 10; font.letterSpacing: 1.6 }
+                        Flow {
+                            visible: !!dvCol.ds.scroll_modes
+                            width: parent.width; spacing: 6
+                            Repeater {
+                                model: dvCol.ds.scroll_modes || []
+                                SelPill { hero: true; label: modelData.label; selected: dvCol.ds.scroll_mode === modelData.id
+                                          onPicked: root.setDevice("scroll_mode", modelData.id) }
+                            }
+                        }
+                        FlatSwitch {
+                            visible: dvCol.ds.smart_reel !== undefined && dvCol.ds.smart_reel !== null
+                            label: "SMART REEL"; on: !!dvCol.ds.smart_reel
+                            onToggled: root.setDevice("smart_reel", !dvCol.ds.smart_reel)
+                        }
+                        FlatSwitch {
+                            visible: dvCol.ds.scroll_accel !== undefined && dvCol.ds.scroll_accel !== null
+                            label: "ACCELERATION"; on: !!dvCol.ds.scroll_accel
+                            onToggled: root.setDevice("scroll_accel", !dvCol.ds.scroll_accel)
+                        }
+                    }
+                    Text {
+                        visible: dvCol.ready
+                        width: parent.width; wrapMode: Text.WordWrap; color: root.muted2; font.pixelSize: 11; lineHeight: 1.35; topPadding: 6
+                        text: "Changes go straight to the mouse via OpenRazer."
+                    }
                 }
             }
 
@@ -1366,7 +1601,7 @@ Rectangle {
             // assign body
             Column {
                 anchors { fill: parent; margins: 20 }
-                spacing: 16; visible: !root.lighting && root.selKey !== ""
+                spacing: 16; visible: !root.lighting && !root.deviceTab && root.selKey !== ""
 
                 Row {
                     spacing: 13; width: parent.width
@@ -1427,15 +1662,50 @@ Rectangle {
                                 }
                             }
                         }
-                        Text { text: "QUICK PICK"; color: root.muted2; font.pixelSize: 10; font.letterSpacing: 1.6 }
-                        Flow {
+                        Text { text: "FUNCTION"; color: root.muted2; font.pixelSize: 10; font.letterSpacing: 1.6 }
+                        Flow {   // function type, like Synapse's "Keyboard function / Mouse function / Sensitivity …"
+                            width: parent.width; spacing: 5
+                            Repeater {
+                                model: root.bindCats
+                                SelPill { label: modelData.label; selected: root.bindCat === modelData.id
+                                          onPicked: root.bindCat = modelData.id }
+                            }
+                        }
+                        Rectangle { width: parent.width; height: 1; color: root.lineC }
+                        Flow {   // plain keys / buttons of the chosen category
+                            visible: !root.catOf(root.bindCat).actions
                             width: parent.width; spacing: 6
                             Repeater {
-                                model: ["Esc", "Tab", "Shift", "Ctrl", "Alt", "Space", "Enter", "↑", "↓", "←", "→",
-                                    "Q", "W", "E", "R", "F", "1", "2", "3", "LMB", "RMB", "MMB",
-                                    "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "Disable"]
+                                model: root.catOf(root.bindCat).chips || []
                                 Chip { label: modelData; onPicked: { root.capValue = modelData; root.listening = false } }
                             }
+                        }
+                        Column {   // device actions: one row each with what it does
+                            visible: !!root.catOf(root.bindCat).actions
+                            width: parent.width; spacing: 6
+                            Repeater {
+                                model: root.actionsIn(root.catOf(root.bindCat).actions || [])
+                                Rectangle {
+                                    id: actRow
+                                    readonly property bool chosen: root.capValue.toLowerCase() === modelData.label.toLowerCase()
+                                    width: parent.width; height: 46; radius: 9
+                                    color: chosen ? root.greenDim : (actMa.containsMouse ? root.panel2 : root.bg0)
+                                    border.width: 1; border.color: chosen ? root.green : root.lineC
+                                    Column {
+                                        anchors { left: parent.left; leftMargin: 12; verticalCenter: parent.verticalCenter }
+                                        spacing: 2
+                                        Text { text: modelData.label; color: actRow.chosen ? root.greenTxt : root.txt; font.pixelSize: 13; font.bold: true }
+                                        Text { text: modelData.help; color: actRow.chosen ? root.greenTxt : root.muted2; font.pixelSize: 11 }
+                                    }
+                                    MouseArea { id: actMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                                onClicked: { root.capValue = modelData.label; root.listening = false } }
+                                }
+                            }
+                        }
+                        Text {
+                            visible: !!root.catOf(root.bindCat).actions
+                            width: parent.width; wrapMode: Text.WordWrap; color: root.muted2; font.pixelSize: 10
+                            text: "Device actions run through OpenRazer — KEYZER starts a small background service for them when you bind one."
                         }
                     }
                 }

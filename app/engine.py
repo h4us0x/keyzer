@@ -25,6 +25,8 @@ import subprocess
 from functools import lru_cache
 from pathlib import Path
 
+import actions   # device actions (DPI / scroll wheel) -> reserved trigger keys
+
 CONTROL = "input-remapper-control"
 # Every preset KEYZER writes is namespaced with this prefix, so autoload cleanup
 # can recognise — and only remove — KEYZER's own entries, never a user's.
@@ -32,6 +34,9 @@ PRESET_PREFIX = "keyzer-"
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "keyzer"
 CAPTURES = CONFIG_DIR / "captures.json"
 PROFILES = CONFIG_DIR / "profiles.json"
+# per device + connection (USB product), the input nodes last seen on it — so a
+# preset for a connection that isn't plugged in right now can still be kept current
+CONNECTIONS = CONFIG_DIR / "connections.json"
 # Bundled, machine-portable default key map (origin_hash stripped) so a fresh
 # clone works without running capture.py. The user's own capture overrides it.
 DEFAULT_CAPTURES = Path(__file__).resolve().parent.parent / "captures.default.json"
@@ -82,8 +87,9 @@ _LABELS = {
     "mute": "KEY_MUTE", "play": "KEY_PLAYPAUSE", "playpause": "KEY_PLAYPAUSE",
 }
 # Placeholder labels that have no single-output meaning yet -> skip with a reason.
-_DPI_REASON = "DPI is a hardware function — set it via OpenRazer, not a remap"
-_UNSUPPORTED = {label: _DPI_REASON for label in ("dpi +", "dpi -", "dpi1", "dpi2")}
+# ("DPI +" / "DPI -" are device actions now — see actions.py.)
+_DPI_REASON = "pick “DPI Stage Up” / “DPI Stage Down” — DPI is a device action"
+_UNSUPPORTED = {label: _DPI_REASON for label in ("dpi1", "dpi2")}
 # Punctuation/symbol chars -> X keysym names. input-remapper wants "minus", not
 # "-"; the literal char is rejected, so a combo like Ctrl+- must become Control_L+minus.
 _PUNCT = {
@@ -150,6 +156,9 @@ def output(value: str) -> tuple[str, str]:
         raise Untranslatable("no binding")
     if v.lower() in _UNSUPPORTED:
         raise Untranslatable(_UNSUPPORTED[v.lower()])
+    aid = actions.action_for(v)
+    if aid:   # device action -> its reserved trigger key, handled by actions.py's service
+        return "keyboard", actions.trigger_key(aid)
     # The '+' key vs '+' the chord delimiter: a lone '+' or a trailing '++'
     # (e.g. "Ctrl++") means the plus key — splitting would yield empty tokens.
     v = re.sub(r"(^|\+)\+$", r"\1plus", v)
@@ -254,6 +263,19 @@ def pointer_button_owners(path: Path = _LAYOUTS) -> dict:
                     if code is not None:
                         owners.setdefault(code, set()).add(hid)
     return {code: frozenset(ids) for code, ids in owners.items()}
+
+
+# REL_HWHEEL, REL_WHEEL, REL_WHEEL_HI_RES, REL_HWHEEL_HI_RES
+_SCROLL_CODES = {0x06, 0x08, 0x0B, 0x0C}
+
+
+def scroll_motion_reason(etype, code) -> str | None:
+    """Scrolling while calibrating must not be recorded as a key: a hotspot bound to
+    wheel motion would fire on every scroll (and steal it). No layout uses wheel
+    motion as a hotspot, so it is always refused."""
+    if etype == 2 and code in _SCROLL_CODES:
+        return "that was the scroll wheel — press the highlighted button instead"
+    return None
 
 
 def pointer_hijack_reason(hotspot: str, etype: int, code: int,
@@ -437,6 +459,184 @@ def resolve_key(device_name: str, keys: list[str] | None = None) -> str:
     return device_name  # fall back; the daemon may still resolve it
 
 
+def connection_plan(dev_layout: dict | None, device_name: str,
+                    keys: list[str]) -> list[tuple[str, list]] | None:
+    """[(group key, nodes)] — one entry per live connection of a device that can
+    be reached several ways (``usb_alt``: a mouse on its cable and/or its wireless
+    receiver), each of which input-remapper sees as its own group. None when that
+    doesn't apply (no ``usb_alt``, no evdev, nothing plugged in, or the predicted
+    keys don't match the daemon's) — then the caller keeps the plain single-key
+    path. Even a single live connection is returned, so a key calibrated over the
+    cable is re-targeted onto the receiver's nodes when only the receiver is in use.
+
+    input-remapper names those groups ``<name>``, ``<name> 2`` … in the order of
+    its per-connection unique key; capture.connections returns them in that same
+    order. The caller owns closing every node."""
+    if not dev_layout or not dev_layout.get("usb_alt"):
+        return None
+    try:
+        import capture   # needs python-evdev; absent -> no split, plain path
+    except (ImportError, SystemExit):
+        return None
+    conns = capture.connections(dev_layout)
+    if not conns:
+        return None
+    predicted = [device_name if i == 0 else f"{device_name} {i + 1}"
+                 for i in range(len(conns))]
+    if not all(k in keys for k in predicted):
+        for nodes in conns:
+            for d in nodes:
+                d.close()
+        return None
+    return list(zip(predicted, conns))
+
+
+def preset_for_connection(base: str, dev_layout: dict | None, product: int) -> str:
+    """Preset name for one connection of a multi-connection device, keyed by the USB
+    product id — NOT by input-remapper's group order, which shifts with what is
+    plugged in (the receiver is "<name>" alone but "<name> 2" next to the cable).
+    The layout's primary ``usb`` keeps the plain name."""
+    try:
+        primary = int(str((dev_layout or {}).get("usb", "")).split(":")[1], 16)
+    except (IndexError, ValueError):
+        primary = None
+    return base if product == primary else f"{base}-{product:04x}"
+
+
+def _derive_preset(dev_id: str, device_name: str, base: str, dev_layout: dict,
+                   target: str, nodes: list) -> bool:
+    """Write preset ``target`` for a connection that has none yet, from a sibling
+    connection's preset: each origin_hash is mapped back to its node (via the
+    sibling's remembered records) and re-pointed at the node on the same interface
+    of ``nodes``. Returns whether a preset was written."""
+    import capture
+    seen = (load_json(CONNECTIONS, {}) or {}).get(dev_id) or {}
+    for prod, recs in seen.items():
+        try:
+            src = preset_path(device_name, preset_for_connection(base, dev_layout, int(prod, 16)))
+        except ValueError:
+            continue
+        if src.name == f"{target}.json" or not src.exists() or not isinstance(recs, list):
+            continue
+        by_hash = {r.get("hash"): r for r in recs if isinstance(r, dict)}
+        mappings = load_json(src, None)
+        if not isinstance(mappings, list):
+            continue
+        for m in mappings:
+            for inp in m.get("input_combination") or []:
+                rec = by_hash.get(inp.get("origin_hash"))
+                if not rec:
+                    continue
+                hits = [d for d in nodes if capture.iface_of(d) == rec.get("iface")
+                        and int(inp.get("code", -1)) in d.capabilities(absinfo=False).get(int(inp.get("type", -1)), [])]
+                named = [d for d in hits if d.name == rec.get("name")]
+                node = (named or hits or [None])[0]
+                if node is not None:
+                    inp["origin_hash"] = capture.device_hash(node)
+        write_preset(device_name, target, mappings)
+        return True
+    return False
+
+
+def reconnect(layouts: dict | None = None) -> list[str]:
+    """After a plug/unplug: point every live multi-connection device's current
+    input-remapper groups at the preset made for that connection, and start them.
+    input-remapper itself only autoloads on *add*, and by group name — which may now
+    belong to the other connection. Presets are the ones the last apply wrote (their
+    hashes are stable per connection); a connection never applied is skipped."""
+    layouts = layouts if layouts is not None else load_layouts()
+    live = (load_json(PROFILES, {}) or {}).get("live") or {}
+    captures = load_captures()
+    keys = None
+    done = []
+    for dev_id, profile in live.items():
+        lay = layouts.get(dev_id) or {}
+        name = (captures.get(dev_id) or {}).get("device_name") or lay.get("name")
+        if not lay.get("usb_alt") or not name or not isinstance(profile, str):
+            continue
+        if keys is None:
+            keys = device_keys()
+        plan = connection_plan(lay, name, keys)
+        base = preset_name_for(profile)
+        for key, nodes in plan or []:
+            try:
+                product = nodes[0].info.product
+                preset = preset_for_connection(base, lay, product)
+                # a connection plugged in for the first time: derive its preset from the
+                # other connection's (before remembering it, so the sibling is the source)
+                missing = not preset_path(name, preset).exists() and \
+                    not _derive_preset(dev_id, name, base, lay, preset, nodes)
+                _remember_connection(dev_id, product, nodes)
+            finally:
+                for d in nodes:
+                    d.close()
+            if missing:
+                continue
+            if _control("--command", "start", "--device", key, "--preset", preset).returncode == 0:
+                set_autoload(key, preset)
+                done.append(f"{key} -> {preset}")
+    return done
+
+
+class _SeenNode:
+    """Stand-in for an evdev node of a connection that isn't plugged in, rebuilt from
+    connections.json — just enough for retarget_captures (iface, name, caps, hash)."""
+
+    def __init__(self, rec: dict):
+        self.name = rec.get("name", "")
+        self.phys = "seen/" + rec.get("iface", "")
+        self._caps = {int(t): list(c) for t, c in (rec.get("caps") or {}).items()}
+        self.stored_hash = rec.get("hash", "")
+
+    def capabilities(self, absinfo=False):
+        return self._caps
+
+
+def _node_record(dev) -> dict:
+    import capture
+    caps = dev.capabilities(absinfo=False)
+    return {"iface": capture.iface_of(dev), "name": dev.name, "hash": capture.device_hash(dev),
+            "caps": {str(t): list(caps.get(t, [])) for t in (1, 2) if caps.get(t)}}
+
+
+def _remember_connection(dev_id: str, product: int, nodes: list) -> None:
+    try:
+        seen = load_json(CONNECTIONS, {}) or {}
+        seen.setdefault(dev_id, {})[f"{product:04x}"] = [_node_record(d) for d in nodes]
+        save_json(CONNECTIONS, seen)
+    except (OSError, TypeError, ValueError):
+        pass   # best effort: only costs keeping an unplugged link's preset current
+
+
+def retarget_captures(captured: dict, nodes: list) -> dict:
+    """Copy of a device's ``captured`` map with every origin_hash re-pointed at the
+    node of ``nodes`` (one connection) on the same USB interface. A capture taken
+    over the cable thus also fires over the receiver, whose nodes hash differently.
+    Entries without interface info (old captures, defaults) are kept as they are."""
+    import capture
+    def node_for(ev):
+        iface, want = ev.get("iface"), ev.get("node_name")
+        if not iface:
+            return None
+        hits = [d for d in nodes if capture.iface_of(d) == iface
+                and int(ev.get("code", -1)) in d.capabilities(absinfo=False).get(int(ev.get("type", -1)), [])]
+        named = [d for d in hits if d.name == want]
+        return (named or hits or [None])[0]
+
+    def fix(ev):
+        if not isinstance(ev, dict):
+            return ev
+        node = node_for(ev)
+        if node is None:
+            return ev
+        return {**ev, "origin_hash": getattr(node, "stored_hash", None) or capture.device_hash(node)}
+
+    out = {}
+    for hotspot, cap in (captured or {}).items():
+        out[hotspot] = [fix(e) for e in cap] if isinstance(cap, list) else fix(cap)
+    return out
+
+
 def sync_keyboard_layout() -> dict:
     """Ensure input-remapper's ``xmodmap.json`` exists, refreshed from the current
     keymap where possible (a stale file still counts as present).
@@ -610,7 +810,7 @@ def record_capture(dev_id: str, device_name: str, hotspot: str, entry: dict,
 def apply_profile(profile: str, binds_by_device: dict, captures: dict,
                   *, autoload: bool = False, combos: dict | None = None,
                   shift: dict | None = None, shift_keys: dict | None = None,
-                  thumb_modes: dict | None = None) -> dict:
+                  thumb_modes: dict | None = None, layouts: dict | None = None) -> dict:
     """Generate + apply a preset per device. binds_by_device: {dev: {hotspot:value}};
     captures: the captures.json dict. ``shift``/``shift_keys`` add the Hypershift
     second layer ({dev: {hotspot:value}} and {dev: hold-hotspot}). ``thumb_modes``
@@ -632,6 +832,7 @@ def apply_profile(profile: str, binds_by_device: dict, captures: dict,
 
     keys = device_keys()
     preset = preset_name_for(profile)
+    layouts = load_json(_LAYOUTS, {}) if layouts is None else layouts
     report: dict = {}
     for dev_id, binds in binds_by_device.items():
         cap = captures.get(dev_id) or {}
@@ -639,31 +840,80 @@ def apply_profile(profile: str, binds_by_device: dict, captures: dict,
         if not device_name:
             report[dev_id] = {"ok": False, "error": "not captured — run capture.py"}
             continue
-        key = resolve_key(device_name, keys)
-        mappings, warnings = build_preset(binds, cap.get("captured") or {},
-                                          (combos or {}).get(dev_id),
-                                          shift_binds=(shift or {}).get(dev_id),
-                                          shift_key=(shift_keys or {}).get(dev_id),
-                                          thumb_mode=(thumb_modes or {}).get(dev_id))
-        if not mappings:
-            # The active profile leaves this device unbound — revert it to hardware
-            # defaults (stop injecting + drop its autoload) so "active profile = live"
-            # holds even when a device has no binds. stop is a no-op if not injected.
-            stop(key)
-            clear_autoload(key)
-            report[dev_id] = {"ok": False, "error": "no applicable binds",
-                              "warnings": warnings}
-            continue
-        path = write_preset(device_name, preset, mappings)
-        res = _control("--command", "start", "--device", key, "--preset", preset)
-        ok = res.returncode == 0
-        if ok and autoload:
-            set_autoload(key, preset)
-        report[dev_id] = {
-            "ok": ok, "count": len(mappings), "warnings": warnings,
-            "device": key, "preset": str(path),
-            "error": None if ok else (res.stderr or res.stdout or "apply failed").strip(),
-        }
+        captured = cap.get("captured") or {}
+        dev_layout = layouts.get(dev_id) if isinstance(layouts, dict) else None
+        plan = connection_plan(dev_layout, device_name, keys)
+        if plan is None:
+            # one group: the captures' own hashes, the preset name as is
+            targets = [(resolve_key(device_name, keys), preset, captured)]
+        else:
+            # one group per connection (cable + receiver): each gets its own preset
+            # file (same folder — input-remapper reads presets by group *name*) whose
+            # hashes point at that connection's nodes, so nothing falls back to a
+            # guessed node or collides inside one preset.
+            targets = []
+            present = set()
+            for key, nodes in plan:
+                try:
+                    product = nodes[0].info.product
+                    present.add(f"{product:04x}")
+                    _remember_connection(dev_id, product, nodes)
+                    targets.append((key, preset_for_connection(preset, dev_layout, product),
+                                    retarget_captures(captured, nodes)))
+                finally:
+                    for d in nodes:
+                        d.close()
+            # connections seen before but not plugged in now: refresh their preset file
+            # too (no start), so plugging them in later loads today's binds
+            for prod, recs in ((load_json(CONNECTIONS, {}) or {}).get(dev_id) or {}).items():
+                try:
+                    product = int(prod, 16)
+                except ValueError:
+                    continue
+                if prod not in present and isinstance(recs, list):
+                    targets.append((None, preset_for_connection(preset, dev_layout, product),
+                                    retarget_captures(captured, [_SeenNode(r) for r in recs])))
+        args = dict(combos=(combos or {}).get(dev_id),
+                    shift_binds=(shift or {}).get(dev_id),
+                    shift_key=(shift_keys or {}).get(dev_id),
+                    thumb_mode=(thumb_modes or {}).get(dev_id))
+        results = []
+        for key, name, caps in targets:
+            mappings, warnings = build_preset(binds, caps, args["combos"],
+                                              shift_binds=args["shift_binds"],
+                                              shift_key=args["shift_key"],
+                                              thumb_mode=args["thumb_mode"])
+            if key is None:                    # an unplugged connection: file only
+                if mappings:
+                    write_preset(device_name, name, mappings)
+                continue
+            if not mappings:
+                # The active profile leaves this device unbound — revert it to hardware
+                # defaults (stop injecting + drop its autoload) so "active profile = live"
+                # holds even when a device has no binds. stop is a no-op if not injected.
+                stop(key)
+                clear_autoload(key)
+                results.append({"ok": False, "error": "no applicable binds",
+                                "warnings": warnings, "device": key})
+                continue
+            path = write_preset(device_name, name, mappings)
+            res = _control("--command", "start", "--device", key, "--preset", name)
+            ok = res.returncode == 0
+            if ok and autoload:
+                set_autoload(key, name)
+            results.append({
+                "ok": ok, "count": len(mappings), "warnings": warnings,
+                "device": key, "preset": str(path),
+                "error": None if ok else (res.stderr or res.stdout or "apply failed").strip(),
+            })
+        first = results[0]
+        if len(results) > 1:
+            # one row per device in the UI: ok if every connection applied
+            first = {**first,
+                     "ok": all(r["ok"] for r in results),
+                     "device": ", ".join(r["device"] for r in results),
+                     "error": next((r["error"] for r in results if r.get("error")), None)}
+        report[dev_id] = first
     return report
 
 

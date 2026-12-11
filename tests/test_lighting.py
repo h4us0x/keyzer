@@ -214,3 +214,141 @@ class ManagerCacheTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _FakeMouse:
+    """OpenRazer mouse stand-in for the Device panel's settings API."""
+    def __init__(self, caps, name="Razer Naga V3 Pro (Wired)", pid=0x00E7):
+        self.name, self._vid, self._pid = name, 0x1532, pid
+        self.fx = _FakeFx(())
+        self._caps = set(caps)
+        self.dpi, self.max_dpi = (1800, 1800), 50000
+        self.dpi_stages = (2, [(800, 800), (1800, 1800), (3200, 3200)])
+        self.poll_rate, self.battery_level, self.is_charging = 1000, 76, True
+        self.scroll_mode, self.scroll_mode_options = 0, ["tactile", "free_spin", "precision_tactile"]
+        self.scroll_acceleration, self.scroll_smart_reel = False, True
+
+    def has(self, cap):
+        return cap in self._caps
+
+
+_MOUSE_CAPS = ("dpi", "dpi_stages", "poll_rate", "battery", "scroll_mode",
+               "scroll_mode_options", "scroll_acceleration", "scroll_smart_reel")
+
+
+class NagaV3ProTests(_LightingTest):
+    def test_wired_and_receiver_pids_both_match(self):
+        for pid in (0x00E7, 0x00E8):
+            self.mgr.devices = [_FakeMouse(_MOUSE_CAPS, pid=pid)]
+            self.assertIn("naga_v3_pro", lighting.devices())
+            self.assertNotIn("naga", lighting.devices())   # not mistaken for the Naga Pro
+
+    def test_name_fallback_keeps_naga_pro_and_v3_apart(self):
+        v3 = _FakeMouse(_MOUSE_CAPS); v3._vid = v3._pid = None
+        self.mgr.devices = [v3]
+        self.assertIn("naga_v3_pro", lighting.devices())
+        self.assertNotIn("naga", lighting.devices())
+
+
+class DeviceSettingsTests(_LightingTest):
+    def setUp(self):
+        super().setUp()
+        self.dev = _FakeMouse(_MOUSE_CAPS)
+        self.mgr.devices = [self.dev]
+
+    def test_snapshot_has_every_supported_setting(self):
+        s = lighting.settings("naga_v3_pro")
+        self.assertTrue(s["ok"])
+        self.assertEqual(s["dpi"], [1800, 1800])
+        self.assertEqual(s["stages"], {"active": 2, "list": [800, 1800, 3200]})
+        self.assertEqual(s["poll_rates"], lighting.DEFAULT_POLL_RATES)   # no supported_poll_rates
+        self.assertEqual(s["battery"], 76)
+        self.assertEqual([m["label"] for m in s["scroll_modes"]], ["Tactile", "Free spin", "Precise"])
+        self.assertTrue(s["smart_reel"])
+
+    def test_unsupported_settings_are_left_out(self):
+        self.dev._caps = {"dpi"}
+        s = lighting.settings("naga_v3_pro")
+        self.assertIn("dpi", s)
+        for k in ("stages", "poll_rate", "battery", "scroll_mode", "smart_reel"):
+            self.assertNotIn(k, s)
+
+    def test_failing_getter_does_not_sink_the_snapshot(self):
+        type(self.dev).battery_level = property(lambda _s: (_ for _ in ()).throw(OSError("timeout")))
+        try:
+            s = lighting.settings("naga_v3_pro")
+        finally:
+            del type(self.dev).battery_level
+        self.assertTrue(s["ok"])
+        self.assertIsNone(s["battery"])
+        self.assertEqual(s["dpi"], [1800, 1800])
+
+    def test_setters_write_through_and_clamp(self):
+        self.assertTrue(lighting.set_setting("naga_v3_pro", "dpi", 999999)["ok"])
+        self.assertEqual(self.dev.dpi, (50000, 50000))
+        lighting.set_setting("naga_v3_pro", "dpi", 5)
+        self.assertEqual(self.dev.dpi, (100, 100))
+        lighting.set_setting("naga_v3_pro", "stages", {"active": 9, "list": [400, 1600]})
+        self.assertEqual(self.dev.dpi_stages, (2, [(400, 400), (1600, 1600)]))
+        lighting.set_setting("naga_v3_pro", "poll_rate", 500)
+        lighting.set_setting("naga_v3_pro", "scroll_mode", 2)
+        lighting.set_setting("naga_v3_pro", "smart_reel", False)
+        lighting.set_setting("naga_v3_pro", "scroll_accel", True)
+        self.assertEqual((self.dev.poll_rate, self.dev.scroll_mode), (500, 2))
+        self.assertEqual((self.dev.scroll_smart_reel, self.dev.scroll_acceleration), (False, True))
+
+    def test_bad_requests_fail_softly(self):
+        self.assertFalse(lighting.set_setting("naga_v3_pro", "nope", 1)["ok"])
+        self.assertFalse(lighting.set_setting("naga_v3_pro", "stages", {"list": []})["ok"])
+        self.mgr.devices = []
+        self.assertFalse(lighting.settings("naga_v3_pro")["ok"])
+        self.assertFalse(lighting.set_setting("naga_v3_pro", "dpi", 800)["ok"])
+
+
+class ReviveTests(unittest.TestCase):
+    """Daemon missed a plugged-in device -> one rate-limited restart."""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name) / "3-1"
+        root.mkdir()
+        (root / "idVendor").write_text("1532\n")
+        (root / "idProduct").write_text("00e8\n")
+        self._saved = (lighting.USB_SYSFS, lighting._last_revive)
+        lighting.USB_SYSFS = Path(self._tmp.name)
+        lighting._last_revive = -1e9
+
+    def tearDown(self):
+        lighting.USB_SYSFS, lighting._last_revive = self._saved
+        self._tmp.cleanup()
+
+    def test_receiver_present_triggers_one_restart(self):
+        from unittest import mock
+        runs = []
+        with mock.patch.object(lighting.subprocess, "run",
+                               side_effect=lambda *a, **k: runs.append(a[0]) or mock.Mock(returncode=0)), \
+             mock.patch.object(lighting.time, "sleep"), \
+             mock.patch.object(lighting, "_manager", return_value=(mock.Mock(devices=[]), None)):
+            self.assertIsNone(lighting._revive("naga_v3_pro"))
+            self.assertIsNone(lighting._revive("naga_v3_pro"))   # within the interval -> no 2nd restart
+        self.assertEqual(runs, [["systemctl", "--user", "restart", "openrazer-daemon"]])
+
+    def test_missing_targets_lists_plugged_but_unknown(self):
+        from unittest import mock
+        with mock.patch.object(lighting, "available", return_value=True), \
+             mock.patch.object(lighting, "_manager", return_value=(mock.Mock(devices=[]), None)):
+            self.assertEqual(lighting.missing_targets(), ["naga_v3_pro"])
+        with mock.patch.object(lighting, "available", return_value=True), \
+             mock.patch.object(lighting, "_manager", return_value=(None, "daemon down")):
+            self.assertEqual(lighting.missing_targets(), [])
+
+    def test_multi_connection_pids(self):
+        self.assertEqual(lighting.multi_connection_pids(), {0x00E7, 0x00E8})
+
+    def test_absent_device_never_restarts(self):
+        from unittest import mock
+        with mock.patch.object(lighting.subprocess, "run") as run:
+            self.assertIsNone(lighting._revive("tartarus"))   # not in the fake sysfs
+            run.assert_not_called()
