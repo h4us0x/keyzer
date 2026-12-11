@@ -119,7 +119,7 @@ for one-click launch).
 
 ### Optional — Chroma lighting (OpenRazer)
 
-Lighting control needs [OpenRazer](https://openrazer.github.io/). Without it, KEYZER works fully for remapping; the Lighting toggle simply stays disabled.
+Lighting, the **Device** tab and the device actions need [OpenRazer](https://openrazer.github.io/). Without it, KEYZER works fully for remapping; those parts simply stay disabled.
 
 ```bash
 sudo add-apt-repository ppa:openrazer/stable
@@ -141,7 +141,7 @@ python3 app/main.py
 |---|---|---|
 | **Required** | `input-remapper` (≥ 2.0) | does the actual remapping (evdev → uinput) |
 | **Required** | PySide6 (`python3-pyside6.*` or `pip install PySide6`) | the UI |
-| Optional | `openrazer-meta`, `python3-openrazer` | per-key Chroma lighting |
+| Optional | `openrazer-meta`, `python3-openrazer` | Chroma lighting, the Device tab (DPI, polling, scroll wheel, battery), device actions |
 
 KEYZER detects what's present at startup and adapts (the footer shows engine status; the Lighting toggle disables itself without OpenRazer).
 
@@ -155,7 +155,7 @@ You don't need to know anything about input-remapper. The flow:
 1. Pick your device, then click the key on the picture.
 2. Set what it should do — three ways:
    - **Listen** — click it, then press a key or shortcut (e.g. `F5`, `Ctrl+1`).
-   - **Quick pick** — tap a common key from the row.
+   - **Function** — pick a category like in Synapse (Keyboard · Mouse · Sensitivity · Scroll wheel · Media · Other) and tap an entry.
    - **Type it** — type the output in the binding box. This is the most powerful — it's how you set held combos like `W+A`.
 3. Hit **Bind** — it's live on the device instantly. **Clear** removes it.
 
@@ -172,6 +172,13 @@ You don't need to know anything about input-remapper. The flow:
 | Volume / media | `Vol+` · `Vol-` · `Mute` · `Play` | media key |
 | Punctuation | `-` · `=` · `/` · `Ctrl+-` | that symbol |
 | Disable the key | `Disable` | the key does nothing |
+| **A device action** (needs OpenRazer) | `DPI Stage Up` · `DPI Stage Down` · `DPI Cycle` · `DPI Clutch` · `Scroll Mode` · `Smart Reel` | changes the mouse's DPI stage (Clutch: lowest stage while held) or scroll-wheel mode, with a desktop notification |
+
+**Device actions** work through a small background service KEYZER installs as a systemd user service (`keyzer-actions`) the first time you bind one. It sleeps until a trigger or a USB plug event arrives, so it costs nothing while idle.
+
+**Device tab.** For mice OpenRazer supports, **Device** in the toolbar sets the DPI stages (the slider edits the active stage, like Synapse), the polling rate, the scroll-wheel mode, Smart Reel and acceleration, and shows the battery.
+
+**Cable and receiver.** A wireless mouse like the Naga V3 Pro gets its own preset per connection, so bindings follow it when you plug the cable in or pull it. The background service re-points them, and restarts OpenRazer so the mouse keeps sending its extra buttons to KEYZER.
 
 **The one gamers want:** bind a thumb key to `W+A` (or `W+D`, `S+A`, `S+D`) and that single key walks you diagonally — it holds both directions for as long as you hold it.
 
@@ -197,6 +204,8 @@ KEYZER is a friendly front-end; the remapping is done by a proven engine.
 ```
 
 KEYZER talks to input-remapper only through its CLI / preset files / DBus — never its internals — so an engine update can't break the UI. See [ARCHITECTURE.md](ARCHITECTURE.md).
+
+Hardware settings that aren't key remaps (DPI, scroll-wheel mode) go through OpenRazer. A device action is bound as a reserved trigger key (`KEY_MACRO1`…, invisible to applications); the `keyzer-actions` user service (`app/actions.py`) catches it on input-remapper's virtual keyboard and makes the OpenRazer call. The same service watches udev for a mouse switching between cable and receiver.
 
 ## Roadmap
 
