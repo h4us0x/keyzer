@@ -101,6 +101,9 @@ _PUNCT = {
     "!": "exclam", "@": "at", "#": "numbersign", "$": "dollar", "%": "percent",
     "^": "asciicircum", "&": "ampersand", "*": "asterisk",
     "(": "parenleft", ")": "parenright", " ": "space",
+    # German layout keys (a key, not a shifted symbol: Ö and ö are the same key)
+    "ö": "odiaeresis", "Ö": "odiaeresis", "ä": "adiaeresis", "Ä": "adiaeresis",
+    "ü": "udiaeresis", "Ü": "udiaeresis", "ß": "ssharp", "´": "acute",
 }
 # Keysyms KEYZER may emit, so validation works even where `xmodmap` is absent
 # (the headless dev box); the user's session validates the full set at apply.
@@ -752,17 +755,27 @@ def load_layouts(path: Path = _LAYOUTS) -> dict:
     return data
 
 
-def load_captures(path: Path | None = None) -> dict:
-    """User captures if present, else the bundled per-device defaults."""
-    path = path or CAPTURES   # resolved per call, so a redirected CAPTURES applies
-    p = path if path.exists() else DEFAULT_CAPTURES
-    if not p.exists():
-        return {}
+def _read_captures(p: Path) -> dict:
     try:
-        return {k: v for k, v in json.loads(p.read_text()).items()
-                if not k.startswith("_")}
+        data = json.loads(p.read_text())
     except (json.JSONDecodeError, OSError):
         return {}
+    return {k: v for k, v in data.items() if not k.startswith("_") and isinstance(v, dict)} \
+        if isinstance(data, dict) else {}
+
+
+def load_captures(path: Path | None = None) -> dict:
+    """The user's captures layered over the bundled per-device defaults: a hotspot
+    the user calibrated wins, every other hotspot keeps its default. (Calibrating one
+    key used to make the defaults vanish for the whole device, unbinding the rest.)"""
+    path = path or CAPTURES   # resolved per call, so a redirected CAPTURES applies
+    merged = _read_captures(DEFAULT_CAPTURES) if DEFAULT_CAPTURES.exists() else {}
+    if path.exists():
+        for dev, entry in _read_captures(path).items():
+            base = merged.get(dev) or {}
+            captured = {**(base.get("captured") or {}), **(entry.get("captured") or {})}
+            merged[dev] = {**base, **entry, "captured": captured}
+    return merged
 
 
 def captures_origin(path: Path | None = None) -> str:

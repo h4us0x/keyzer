@@ -443,7 +443,29 @@ class CapturesOriginTests(unittest.TestCase):
             user.parent.mkdir(parents=True, exist_ok=True)
             user.write_text(json.dumps({"_meta": "x", "naga": {"captured": {}}}))
             caps = engine.load_captures(user)
-            self.assertEqual(set(caps), {"naga"})  # "_meta" stripped
+            self.assertNotIn("_meta", caps)        # metadata stripped
+            self.assertIn("naga", caps)
+
+    def test_user_calibration_layers_over_defaults(self):
+        """Calibrating ONE key must not unbind the device's other (default) keys."""
+        default = engine.load_captures(Path("/nonexistent/keyzer.json"))
+        some_key = next(iter(default["naga_v3_pro"]["captured"]))
+        with tempfile.TemporaryDirectory() as tmp:
+            user = Path(tmp) / "captures.json"
+            user.write_text(json.dumps({"naga_v3_pro": {"device_name": "X", "captured": {
+                "V3_L": {"type": 1, "code": 272, "origin_hash": "mine"}}}}))
+            caps = engine.load_captures(user)
+        v3 = caps["naga_v3_pro"]
+        self.assertEqual(v3["captured"]["V3_L"]["origin_hash"], "mine")       # user wins
+        self.assertIn(some_key, v3["captured"])                               # defaults kept
+        self.assertEqual(v3["device_name"], "X")
+        self.assertIn("tartarus", caps)                                       # other devices kept
+
+    def test_german_keys_translate(self):
+        self.assertEqual(engine.output("Ctrl+Ö"), ("keyboard", "Control_L+odiaeresis"))
+        self.assertEqual(engine.output("ä")[1], "adiaeresis")
+        self.assertEqual(engine.output("Ctrl+Ü")[1], "Control_L+udiaeresis")
+        self.assertEqual(engine.output("Ctrl+´")[1], "Control_L+acute")
 
 
 class AutoloadTests(unittest.TestCase):
