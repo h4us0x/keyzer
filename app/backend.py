@@ -275,7 +275,13 @@ def _default_profiles() -> dict:
                 "NAGA_06": "6", "NAGA_07": "Q", "NAGA_08": "E", "NAGA_09": "R",
                 "NAGA_10": "F", "NAGA_11": "G", "NAGA_12": "T",
             },
-            "naga_v3_pro": {},
+            "naga_v3_pro": {
+                "V3_L": "LMB", "V3_R": "RMB", "V3_WHEEL": "MMB",
+                "V3_TOP": "DPI Cycle", "V3_MODE": "Scroll Mode", "V3_RIGHT": "DPI Clutch",
+                "V3_01": "1", "V3_02": "2", "V3_03": "3", "V3_04": "4", "V3_05": "5",
+                "V3_06": "6", "V3_07": "Q", "V3_08": "E", "V3_09": "R",
+                "V3_10": "F", "V3_11": "G", "V3_12": "T",
+            },
         },
         "Work": {
             "tartarus_chroma": {

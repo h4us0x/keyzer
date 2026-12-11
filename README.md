@@ -33,6 +33,10 @@
     <td width="50%"><img src="docs/screenshots/thumb-4way.png" alt="Tartarus thumb pad in 4-way movement mode"><br><sub><b>4-way thumb (movement)</b> — diagonals auto-blend from the cardinals: buttery WASD strafing, zero stutter</sub></td>
     <td width="50%"><img src="docs/screenshots/thumb.png" alt="Tartarus thumb pad in 8-way mode"><br><sub><b>8-way thumb (discrete)</b> — bind all eight directions independently for abilities</sub></td>
   </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/naga-v3-pro.png" alt="Naga V3 Pro with device actions in the bind panel"><br><sub><b>Naga V3 Pro</b> — Synapse-style functions: bind DPI stages or the scroll-wheel mode to any button</sub></td>
+    <td width="50%"><img src="docs/screenshots/device.png" alt="Device tab: DPI stages, polling rate, scroll wheel, battery"><br><sub><b>Device tab</b> — DPI stages, polling rate, scroll wheel and battery via OpenRazer</sub></td>
+  </tr>
 </table>
 
 ## Supported devices

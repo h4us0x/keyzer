@@ -18,6 +18,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -39,13 +40,22 @@ SHOTS = [
     ("lighting.png",   {"KEYZER_DEV": "naga", "KEYZER_LIGHTPANEL": "1"}),
     ("thumb.png",      {"KEYZER_DEV": "tartarus", "KEYZER_VIEW": "thumb"}),
     ("thumb-4way.png", {"KEYZER_DEV": "tartarus", "KEYZER_VIEW": "thumb", "KEYZER_THUMBMODE": "4way"}),
+    ("naga-v3-pro.png", {"KEYZER_DEV": "naga_v3_pro", "KEYZER_VIEW": "top", "KEYZER_PROFILE": "Gaming",
+                         "KEYZER_SELECT": "V3_TOP", "KEYZER_BINDCAT": "sensitivity"}),
+    ("device.png",     {"KEYZER_DEV": "naga_v3_pro", "KEYZER_PROFILE": "Gaming", "KEYZER_DEVICEPANEL": "1"}),
 ]
 GIF_FRAMES = ["keyzer.png", "calibrate.png", "thumb-4way.png", "compare.png", "lighting.png"]
 
 
+# A throwaway config dir: the shots show the bundled starter profiles, never the
+# profiles / bindings of whoever runs this (demo mode still reads ~/.config/keyzer).
+_CLEAN_CONFIG = tempfile.TemporaryDirectory(prefix="keyzer-shots-")
+
+
 def render(name: str, extra: dict) -> bool:
     dest = OUT / name
-    env = {**os.environ, **BASE, **extra, "KEYZER_SHOT": str(dest)}
+    env = {**os.environ, **BASE, "XDG_CONFIG_HOME": _CLEAN_CONFIG.name, **extra,
+           "KEYZER_SHOT": str(dest)}
     try:
         subprocess.run([sys.executable, str(APP)], env=env,
                        capture_output=True, text=True, timeout=60)
